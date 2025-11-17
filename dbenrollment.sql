@@ -3,9 +3,9 @@
 -- https://www.phpmyadmin.net/
 --
 -- Host: 127.0.0.1
--- Generation Time: Oct 28, 2025 at 06:06 AM
+-- Generation Time: Nov 17, 2025 at 04:30 PM
 -- Server version: 10.4.32-MariaDB
--- PHP Version: 8.0.30
+-- PHP Version: 8.2.12
 
 SET SQL_MODE = "NO_AUTO_VALUE_ON_ZERO";
 START TRANSACTION;
@@ -85,7 +85,12 @@ INSERT INTO `tblcourse` (`course_id`, `course_code`, `course_title`, `units`, `l
 (40, 'GEED 005', 'Purposive Communication/Malayuning Komunikasyon', 3, 3, 0, 1, 0, NULL),
 (41, 'ITEC 101', 'Keyboarding and Documents Processing with Laboratory', 3, 2, 3, 1, 0, NULL),
 (42, 'ITEC 102', 'Basic Computer Hardware Servicing', 3, 2, 3, 1, 0, NULL),
-(43, 'PATHFIT 1', 'Physical Activity Towards Health and Fitness 1', 2, 2, 0, 1, 0, NULL);
+(43, 'PATHFIT 1', 'Physical Activity Towards Health and Fitness 1', 2, 2, 0, 1, 0, NULL),
+(45, 'NSTP 001', 'National Service Training Program 1', 3, 2, 0, 1, 0, NULL),
+(46, 'NSTP 002', 'National Service Training Program 2', 3, 2, 0, 1, 0, NULL),
+(47, 'ITEC 302', 'Capstone', 3, 3, 0, 1, 0, NULL),
+(48, 'ITEC 303', 'Practicum 2 (Computer Programming Specialist - 300 hours)', 3, 3, 0, 1, 0, NULL),
+(49, 'ITEC 304', 'Seminar on Issues and Trends in Information Technology', 2, 2, 0, 1, 0, NULL);
 
 -- --------------------------------------------------------
 
@@ -106,20 +111,18 @@ CREATE TABLE `tblcourse_prerequisite` (
 INSERT INTO `tblcourse_prerequisite` (`course_id`, `prereq_course_id`, `deleted_at`) VALUES
 (1, 27, NULL),
 (2, 15, NULL),
-(3, 2, NULL),
-(5, 10, NULL),
 (8, 10, NULL),
 (10, 25, NULL),
-(12, 22, NULL),
+(12, 27, NULL),
 (14, 22, NULL),
 (19, 26, NULL),
 (21, 36, NULL),
 (24, 27, NULL),
 (26, 35, NULL),
+(27, 37, NULL),
 (28, 39, NULL),
 (33, 42, NULL),
-(35, 43, NULL),
-(37, 36, NULL);
+(35, 43, NULL);
 
 -- --------------------------------------------------------
 
@@ -159,6 +162,8 @@ CREATE TABLE `tblenrollment` (
   `date_enrolled` date NOT NULL,
   `status` enum('Withdraw','Enrolled','Drop','Unenrolled','Failed') DEFAULT 'Enrolled',
   `letter_grade` varchar(5) DEFAULT NULL,
+  `is_irregular` tinyint(1) DEFAULT 0,
+  `irregular_courses` text DEFAULT NULL,
   `deleted_at` datetime DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
@@ -166,8 +171,206 @@ CREATE TABLE `tblenrollment` (
 -- Dumping data for table `tblenrollment`
 --
 
-INSERT INTO `tblenrollment` (`enrollment_id`, `student_id`, `section_id`, `date_enrolled`, `status`, `letter_grade`, `deleted_at`) VALUES
-(23, 14, 1, '2005-09-15', 'Enrolled', 'A', '2025-10-28 13:03:42');
+INSERT INTO `tblenrollment` (`enrollment_id`, `student_id`, `section_id`, `date_enrolled`, `status`, `letter_grade`, `is_irregular`, `irregular_courses`, `deleted_at`) VALUES
+(1, 1, 1, '2025-09-25', 'Enrolled', 'A', NULL, NULL, NULL),
+(2, 1, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(3, 1, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(4, 1, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(5, 1, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(6, 1, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(7, 1, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(8, 1, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(9, 2, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(10, 2, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(11, 2, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(12, 2, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(13, 2, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(14, 2, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(15, 2, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(16, 2, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(17, 3, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(18, 3, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(19, 3, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(20, 3, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(21, 3, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(22, 3, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(23, 3, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(24, 3, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(25, 4, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(26, 4, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(27, 4, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(28, 4, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(29, 4, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(30, 4, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(31, 4, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(32, 4, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(33, 6, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(34, 6, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(35, 6, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(36, 6, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(37, 6, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(38, 6, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(39, 6, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(40, 6, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(41, 8, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(42, 8, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(43, 8, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(44, 8, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(45, 8, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(46, 8, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(47, 8, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(48, 8, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(49, 9, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(50, 9, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(51, 9, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(52, 9, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(53, 9, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(54, 9, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(55, 9, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(56, 9, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(57, 10, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(58, 10, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(59, 10, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(60, 10, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(61, 10, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(62, 10, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(63, 10, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(64, 10, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(65, 11, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(66, 11, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(67, 11, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(68, 11, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(69, 11, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(70, 11, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(71, 11, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(72, 11, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(73, 12, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(74, 12, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(75, 12, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(76, 12, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(77, 12, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(78, 12, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(79, 12, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(80, 12, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(81, 14, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(82, 14, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(83, 14, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(84, 14, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(85, 14, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(86, 14, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(87, 14, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(88, 14, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(89, 15, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(90, 15, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(91, 15, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(92, 15, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(93, 15, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(94, 15, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(95, 15, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(96, 15, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(97, 17, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(98, 17, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(99, 17, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(100, 17, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(101, 17, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(102, 17, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(103, 17, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(104, 17, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(105, 18, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(106, 18, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(107, 18, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(108, 18, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(109, 18, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(110, 18, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(111, 18, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(112, 18, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(113, 19, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(114, 19, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(115, 19, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(116, 19, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(117, 19, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(118, 19, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(119, 19, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(120, 19, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(121, 21, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(122, 21, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(123, 21, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(124, 21, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(125, 21, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(126, 21, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(127, 21, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(128, 21, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(129, 23, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(130, 23, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(131, 23, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(132, 23, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(133, 23, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(134, 23, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(135, 23, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(136, 23, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(137, 24, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(138, 24, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(139, 24, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(140, 24, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(141, 24, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(142, 24, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(143, 24, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(144, 24, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(145, 25, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(146, 25, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(147, 25, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(148, 25, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(149, 25, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(150, 25, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(151, 25, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(152, 25, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(153, 26, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(154, 26, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(155, 26, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(156, 26, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(157, 26, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(158, 26, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(159, 26, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(160, 26, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(161, 27, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(162, 27, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(163, 27, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(164, 27, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(165, 27, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(166, 27, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(167, 27, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(168, 27, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(169, 28, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(170, 28, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(171, 28, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(172, 28, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(173, 28, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(174, 28, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(175, 28, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(176, 28, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(177, 29, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(178, 29, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(179, 29, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(180, 29, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(181, 29, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(182, 29, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(183, 29, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(184, 29, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(185, 31, 1, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(186, 31, 2, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(187, 31, 3, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(188, 31, 4, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(189, 31, 11, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(190, 31, 12, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(191, 31, 13, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(192, 31, 14, '2025-09-25', 'Enrolled', NULL, 0, NULL, NULL),
+(193, 5, 1, '2025-09-25', 'Enrolled', NULL, 1, '10', NULL),
+(194, 7, 1, '2025-09-25', 'Enrolled', NULL, 1, '10', NULL),
+(195, 13, 1, '2025-09-25', 'Enrolled', NULL, 1, '10', NULL),
+(196, 20, 1, '2025-09-25', 'Enrolled', NULL, 1, '10', NULL),
+(197, 22, 1, '2025-09-25', 'Enrolled', NULL, 1, '10', NULL),
+(198, 30, 1, '2025-09-25', 'Enrolled', NULL, 1, '10', NULL),
+(200, 133, 17, '2025-09-25', 'Enrolled', 'A', 1, '41', '2025-11-17 19:29:39');
 
 -- --------------------------------------------------------
 
@@ -205,7 +408,7 @@ INSERT INTO `tblinstructor` (`instructor_id`, `last_name`, `first_name`, `email`
 (14, 'Garcia', 'Mhel', 'garcia.mhel@pup.edu.ph', 5, NULL),
 (15, 'Bayot', 'Vicente', 'bayot.vicente@pup.edu.ph', 2, NULL),
 (16, 'Lim', 'Evangeline', 'lim.evangeline@pup.edu.ph', 2, NULL),
-(17, 'Ortega', 'Israel', 'ortega.israel@pup.edu.ph', 2, NULL);
+(17, 'Ortega', 'Israel V.', 'ortega.israel@pup.edu.ph', 2, '2025-11-04 14:49:34');
 
 -- --------------------------------------------------------
 
@@ -228,10 +431,10 @@ CREATE TABLE `tblprogram` (
 INSERT INTO `tblprogram` (`program_id`, `program_code`, `program_name`, `dept_id`, `deleted_at`) VALUES
 (1, 'BSECE', 'Bachelor of Science in Electronics Engineering ', 3, NULL),
 (2, 'BSIT', 'Bachelor of Science in Information Technology', 1, NULL),
-(3, 'BSED-MATH', 'Bachelor in Secondary Education Major in Mathematics', 2, NULL),
+(3, 'BSED_MATH', 'Bachelor in Secondary Education Major in Mathematics', 2, NULL),
 (4, 'BSME', 'Bachelor of Science in Mechanical Engineering', 3, NULL),
 (5, 'DIT', 'Diploma in Information Technology', 1, NULL),
-(6, 'BSED-ENGLISH', 'Bachelor in Secondary Education Major in English', 2, NULL),
+(6, 'BSED_ENGLISH', 'Bachelor in Secondary Education Major in English', 2, NULL),
 (7, 'BSPSY', 'Bachelor of Science in Psychology', 4, NULL),
 (8, 'BSBA', 'Bachelor of Science in Business Administration', 6, NULL),
 (9, 'BSBA-HRM', 'Bachelor of Science in Business Administration Major in Human Resource Management', 6, NULL),
@@ -282,7 +485,8 @@ INSERT INTO `tblroom` (`room_id`, `building`, `room_code`, `capacity`, `deleted_
 (23, 'Engr Bldg', 'E-301', 40, NULL),
 (24, 'Engr Bldg', 'E-302', 40, NULL),
 (25, 'Engr Bldg', 'E-303', 40, NULL),
-(26, 'Engr Bldg', 'AVR', 50, NULL);
+(26, 'Engr Bldg', 'AVR', 50, NULL),
+(27, 'Building A', 'Keyboarding Room', 50, NULL);
 
 -- --------------------------------------------------------
 
@@ -309,14 +513,15 @@ CREATE TABLE `tblsection` (
 --
 
 INSERT INTO `tblsection` (`section_id`, `section_code`, `course_id`, `term_id`, `instructor_id`, `day_pattern`, `start_time`, `end_time`, `room_id`, `max_capacity`, `deleted_at`) VALUES
-(1, 'DIT3-1', 1, 1, 7, 'S', '08:00:00', '12:30:00', 1, 32, NULL),
-(2, 'DIT3-1', 2, 1, 1, 'S', '18:30:00', '21:00:00', 5, 32, NULL),
-(3, 'DIT3-1', 3, 1, 2, 'Th', '16:00:00', '21:00:00', 5, 32, NULL),
-(4, 'DIT3-1', 4, 1, 3, 'F', '10:00:00', '14:00:00', 5, 32, NULL),
-(11, 'DIT3-1', 5, 1, 5, 'S', '13:00:00', '18:00:00', 11, 24, NULL),
-(12, 'DIT3-1', 6, 1, 6, 'T', '10:30:00', '15:30:00', 5, 32, NULL),
-(13, 'DIT3-1', 8, 1, 4, 'T', '17:00:00', '20:00:00', 5, 32, NULL),
-(14, 'DIT3-1', 9, 1, 4, 'T', '17:00:00', '20:00:00', 5, 32, NULL);
+(1, 'DIT-3', 1, 1, 7, 'Saturday', '08:00:00', '12:30:00', 1, 32, NULL),
+(2, 'DIT-3', 2, 1, 1, 'Saturday', '18:30:00', '21:00:00', 5, 32, NULL),
+(3, 'DIT-3', 3, 1, 2, 'Thursday', '16:00:00', '21:00:00', 5, 32, NULL),
+(4, 'DIT-3', 4, 1, 3, 'Friday', '10:00:00', '14:00:00', 5, 32, NULL),
+(11, 'DIT-3', 5, 1, 5, 'Saturday', '13:00:00', '18:00:00', 11, 24, NULL),
+(12, 'DIT-3', 6, 1, 6, 'Tuesday', '10:30:00', '15:30:00', 1, 32, NULL),
+(13, 'DIT-3', 8, 1, 4, 'Tuesday', '17:00:00', '20:00:00', 5, 32, NULL),
+(14, 'DIT-3', 9, 1, 4, 'Tuesday', '17:00:00', '20:00:00', 5, 32, NULL),
+(17, 'BSOA-1', 41, 1, 14, 'Thursday', '07:30:00', '10:30:00', 27, 60, '2025-11-13 19:17:42');
 
 -- --------------------------------------------------------
 
@@ -356,9 +561,8 @@ INSERT INTO `tblstudent` (`student_id`, `student_no`, `last_name`, `first_name`,
 (11, '2023-00435-TG-0', 'Esparagoza', 'Mikka Kette', 'O', 'esparagozamikkakette@gmail.com', 'Female', '2004-11-12', 3, 5, NULL),
 (12, '2023-00436-TG-0', 'Florido', 'Maydelyn', 'E', 'maydelynflorido07@gmail.com', 'Female', '2005-06-07', 3, 5, NULL),
 (13, '2023-00437-TG-0', 'Francisco', 'Krislyn Janelle', 'E', 'krislynfrancisco0815@gmail.com', 'Female', '2005-08-20', 3, 5, NULL),
-(14, '2023-00438-TG-0', 'Genandoy', 'Hannah Lorainne', 'K', 'hann000345@gmail.com', 'Female', '2005-04-03', 3, 5, NULL),
+(14, '2023-00438-TG-0', 'Genandoy', 'Hannah Lorainne', 'M', 'hann000345@gmail.com', 'Female', '2005-04-03', 3, 5, NULL),
 (15, '2023-00439-TG-0', 'Gomez', 'Ashley Hermione', 'L', 'hermionegomez49@gmail.com', 'Female', '2005-07-10', 3, 5, NULL),
-(16, '2023-00498-TG-0', 'Lazaro', 'Franco Alfonso', 'A', 'francoalfonso411@gmail.com', 'Male', '2005-04-11', 3, 5, NULL),
 (17, '2023-00440-TG-0', 'Mamasalanang', 'Gerald', 'R', 'cscb.vpr.gerald@gmail.com', 'Male', '2005-10-26', 3, 5, NULL),
 (18, '2023-00441-TG-0', 'Mejares', 'James Michael', 'L', 'jamesmichaelmejares@gmail.com', 'Male', '2005-11-07', 3, 5, NULL),
 (19, '2023-00443-TG-0', 'Mosquito', 'Michael Angelo', 'C', 'michaelmosquito147@gmail.com', 'Male', '2005-06-08', 3, 5, NULL),
@@ -466,7 +670,8 @@ INSERT INTO `tblstudent` (`student_id`, `student_no`, `last_name`, `first_name`,
 (121, '2025-00468-TG-0', 'Yulo', 'Thyonne Pierre', 'U', 'yulo.thyonnepierre@pup.edu.ph', 'Male', '2006-09-09', 1, 5, NULL),
 (122, '2025-00469-TG-0	', 'Zagada', 'John Joshua', 'D', 'zagada.johnjoshua@pup.edu.ph', 'Male', '2005-10-10', 1, 5, NULL),
 (123, '2025-00503-TG-0	', 'Salazar', 'Junior Cesar', 'J', 'salazarjc030@gmail.com', 'Male', '2007-05-25', 1, 5, NULL),
-(124, '2025-00425-TG-0', 'Bacsal', 'Justin', 'L', 'justinbacsal35@gmail.com', 'Male', '2007-12-24', 1, 5, NULL);
+(124, '2025-00425-TG-0', 'Bacsal', 'Justin', 'L', 'justinbacsal35@gmail.com', 'Male', '2007-12-24', 1, 5, NULL),
+(133, '2023-00124-TG-0', 'Amen', 'Alyza ', 'H', 'alyzaamen@gmail.com', 'Female', '2004-01-24', 1, 10, '2025-11-17 22:53:46');
 
 -- --------------------------------------------------------
 
@@ -582,7 +787,7 @@ ALTER TABLE `tblterm`
 -- AUTO_INCREMENT for table `tblcourse`
 --
 ALTER TABLE `tblcourse`
-  MODIFY `course_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=44;
+  MODIFY `course_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=50;
 
 --
 -- AUTO_INCREMENT for table `tbldepartment`
@@ -594,7 +799,7 @@ ALTER TABLE `tbldepartment`
 -- AUTO_INCREMENT for table `tblenrollment`
 --
 ALTER TABLE `tblenrollment`
-  MODIFY `enrollment_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=24;
+  MODIFY `enrollment_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=201;
 
 --
 -- AUTO_INCREMENT for table `tblinstructor`
@@ -612,19 +817,19 @@ ALTER TABLE `tblprogram`
 -- AUTO_INCREMENT for table `tblroom`
 --
 ALTER TABLE `tblroom`
-  MODIFY `room_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=27;
+  MODIFY `room_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=28;
 
 --
 -- AUTO_INCREMENT for table `tblsection`
 --
 ALTER TABLE `tblsection`
-  MODIFY `section_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=16;
+  MODIFY `section_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=18;
 
 --
 -- AUTO_INCREMENT for table `tblstudent`
 --
 ALTER TABLE `tblstudent`
-  MODIFY `student_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=125;
+  MODIFY `student_id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=134;
 
 --
 -- AUTO_INCREMENT for table `tblterm`

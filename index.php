@@ -1,6 +1,171 @@
 <?php
+// Start output buffering to prevent any accidental output
+ob_start();
+
 require __DIR__ . '/db.php';
 require __DIR__ . '/helpers.php';
+
+// Function to check if the request is an AJAX request
+if (!function_exists('is_ajax')) {
+    function is_ajax() {
+        // Check for X-Requested-With header (jQuery/AJAX)
+        $isAjax = !empty($_SERVER['HTTP_X_REQUESTED_WITH']) && 
+                 strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest';
+        
+        // Also check for Accept header that includes 'application/json'
+        $acceptHeader = $_SERVER['HTTP_ACCEPT'] ?? '';
+        $wantsJson = strpos($acceptHeader, 'application/json') !== false;
+        
+        return $isAjax || $wantsJson;
+    }
+}
+
+// Handle get_students_by_program action first, before any other output
+if (isset($_GET['table']) && $_GET['table'] === 'tblstudent' && 
+    isset($_GET['action']) && $_GET['action'] === 'get_students_by_program' && 
+    isset($_GET['program_id']) && isset($_GET['year_level'])) {
+    
+    // Clear all output buffers and turn off output buffering
+    while (ob_get_level()) ob_end_clean();
+    
+    // Set error reporting
+    error_reporting(E_ALL);
+    ini_set('display_errors', 0);
+    
+    // Force JSON response headers
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-cache, no-store, must-revalidate');
+    header('Pragma: no-cache');
+    header('X-Content-Type-Options: nosniff');
+    
+    // Function to send JSON response and exit
+    $sendJsonResponse = function($data, $statusCode = 200) {
+        http_response_code($statusCode);
+        echo json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        exit;
+    };
+    
+    // Set default response
+    $response = [
+        'success' => false,
+        'message' => 'An error occurred',
+        'students' => [],
+        'count' => 0,
+        'program_id' => $_GET['program_id'] ?? null,
+        'year_level' => $_GET['year_level'] ?? null
+    ];
+    
+    try {
+        // Get the program ID and year level from the request
+        $programId = (int)$_GET['program_id'];
+        $yearLevel = (int)$_GET['year_level'];
+        
+        // Include required files
+        require_once __DIR__ . '/db.php';
+        require_once __DIR__ . '/config.php';
+        
+        // Create database connection
+        $config = config();
+        $db = new Database($config['db']);
+        $pdo = $db->pdo();
+    
+        // Query to get students with all required fields
+        $sql = "SELECT 
+                    s.student_id,
+                    s.student_no,
+                    s.first_name,
+                    s.middle_initial,
+                    s.last_name,
+                    s.year_level,
+                    s.email,
+                    s.gender,
+                    s.birthdate,
+                    p.program_code,
+                    p.program_id,
+                    COALESCE(MAX(CASE WHEN e.is_irregular = 1 THEN 1 ELSE 0 END), 0) AS has_irregular,
+                    GROUP_CONCAT(DISTINCT sec.section_code) as section_codes
+                FROM tblstudent s
+                LEFT JOIN tblprogram p ON s.program_id = p.program_id
+                LEFT JOIN tblenrollment e ON s.student_id = e.student_id
+                LEFT JOIN tblsection sec ON e.section_id = sec.section_id
+                WHERE s.program_id = :program_id 
+                AND s.year_level = :year_level
+                AND s.deleted_at IS NULL
+                GROUP BY s.student_id";
+        
+        // Prepare and execute the query with error handling
+        $stmt = $pdo->prepare($sql);
+        $success = $stmt->execute([
+            ':program_id' => $programId,
+            ':year_level' => $yearLevel
+        ]);
+        
+        if (!$success) {
+            $error = $stmt->errorInfo();
+            throw new Exception("Database error: " . ($error[2] ?? 'Unknown error'));
+        }
+        
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $students = [];
+        
+        // Format the students array to match frontend expectations
+        foreach ($rows as $row) {
+            $sectionCodes = [];
+            if (!empty($row['section_codes'])) {
+                $sectionCodes = array_values(array_filter(array_map('trim', explode(',', $row['section_codes']))));
+            }
+            $isIrregular = !empty($row['has_irregular']);
+            $students[] = [
+                'student_id' => $row['student_id'],
+                'student_no' => $row['student_no'],
+                'first_name' => $row['first_name'],
+                'middle_initial' => $row['middle_initial'] ?? '',
+                'last_name' => $row['last_name'],
+                'email' => $row['email'] ?? '',
+                'gender' => $row['gender'] ?? '',
+                'birthdate' => $row['birthdate'] ?? null,
+                'program_id' => $row['program_id'] ?? null,
+                'program_code' => $row['program_code'] ?? '',
+                'year_level' => $row['year_level'],
+                'section_code' => $sectionCodes[0] ?? null,
+                'sections' => $sectionCodes,
+                'is_irregular' => $isIrregular,
+                'enrollment_type' => $isIrregular ? 'Irregular' : 'Regular'
+            ];
+        }
+        
+        // Prepare success response
+        $response = [
+            'success' => true,
+            'students' => $students,
+            'count' => count($students),
+            'message' => 'Students retrieved successfully',
+            'program_id' => $programId,
+            'year_level' => $yearLevel
+        ];
+        
+        // Send the response
+        $sendJsonResponse($response);
+    } catch (Exception $e) {
+        // Log the error
+        error_log('Error in get_students_by_program: ' . $e->getMessage());
+        
+        // Prepare error response
+        $response = [
+            'success' => false,
+            'error' => $e->getMessage(),
+            'message' => 'Failed to retrieve students',
+            'students' => [],
+            'count' => 0,
+            'program_id' => $programId ?? null,
+            'year_level' => $yearLevel ?? null
+        ];
+        
+        // Send the error response
+        $sendJsonResponse($response, 500);
+    }
+    exit;
+}
 
 $cfg = config();
 $database = db();
@@ -26,6 +191,7 @@ function render_header(string $title, bool $showSidebar = true): void {
 	$cfg = config();
 	echo '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">';
 	echo '<title>' . h($cfg['app']['title']) . ' - ' . h($title) . '</title>';
+	echo '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">';
 	echo '<link rel="stylesheet" href="styles.css?v=' . time() . '">';
 	echo '</head><body>';
 	echo '<header class="topbar"><div class="topbar-inner">'
@@ -127,6 +293,61 @@ function render_footer(): void {
 	echo '</body></html>';
 }
 
+if (!function_exists('fetch_program_year_students')) {
+	/**
+	 * Fetch student masterlist data for a given program and year level.
+	 */
+	function fetch_program_year_students(PDO $pdo, int $programId, $yearLevel, string $search = ''): array {
+		$sql = "SELECT 
+					s.student_id,
+					s.student_no,
+					s.first_name,
+					s.middle_initial,
+					s.last_name,
+					s.email,
+					s.year_level,
+					p.program_code,
+					COALESCE(MAX(CASE WHEN e.is_irregular = 1 THEN 1 ELSE 0 END), 0) AS is_irregular,
+					GROUP_CONCAT(DISTINCT sec.section_code ORDER BY sec.section_code SEPARATOR ', ') AS section_codes,
+					GROUP_CONCAT(DISTINCT t.term_code ORDER BY t.term_code SEPARATOR ', ') AS term_codes,
+					MIN(e.date_enrolled) AS first_enrolled_at,
+					MAX(e.date_enrolled) AS last_enrolled_at
+				FROM tblenrollment e
+				INNER JOIN tblstudent s ON e.student_id = s.student_id
+				INNER JOIN tblprogram p ON s.program_id = p.program_id
+				LEFT JOIN tblsection sec ON e.section_id = sec.section_id
+				LEFT JOIN tblterm t ON sec.term_id = t.term_id
+				WHERE s.program_id = :program_id
+				  AND s.year_level = :year_level
+				  AND s.deleted_at IS NULL
+				  AND e.deleted_at IS NULL";
+		
+		$params = [
+			':program_id' => $programId,
+			':year_level' => $yearLevel
+		];
+		
+		if ($search !== '') {
+			$sql .= " AND (s.student_no LIKE :search OR s.first_name LIKE :search OR s.last_name LIKE :search)";
+			$params[':search'] = '%' . $search . '%';
+		}
+		
+		$sql .= " GROUP BY s.student_id
+				  ORDER BY s.last_name, s.first_name";
+		
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+		
+		foreach ($rows as &$row) {
+			$row['is_irregular'] = (int)$row['is_irregular'] === 1;
+		}
+		unset($row);
+		
+		return $rows;
+	}
+}
+
 // Landing page (no table selected)
 if ($table === '') {
 	render_header('Welcome', false);
@@ -159,6 +380,7 @@ if ($action === 'export_csv') {
 	// CSV export of filtered results
 	$pageSize = 100000; // export all filtered
 	$showDeletedOnly = isset($_GET['show_deleted']) && $_GET['show_deleted'] === '1';
+	$view = $_GET['view'] ?? ''; // Check if it's regular or irregular view
 	
 	// Get filter parameters for student table
 	$filters = [];
@@ -174,41 +396,357 @@ if ($action === 'export_csv') {
 		}
 	}
 	
-	list($rows, $total) = list_rows($table, $columns, $primaryKey, $pageSize, 0, $_GET['q'] ?? '', $showDeletedOnly, $filters);
+	// Special handling for enrollment views
+	if ($table === 'tblenrollment' && $view === 'summary') {
+		// Fetch detailed student data grouped by program and year level
+		$pdo = db()->pdo();
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$params = [];
+		
+		$sql = 'SELECT e.student_id, st.student_no, st.first_name, st.last_name, '
+			 . 'p.program_code, st.year_level, t.term_code, '
+			 . 'e.is_irregular, e.irregular_courses, '
+			 . 'GROUP_CONCAT(DISTINCT c.course_code ORDER BY c.course_code SEPARATOR ", ") AS courses_from_sections '
+			 . 'FROM tblenrollment e '
+			 . 'JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'JOIN tblprogram p ON st.program_id = p.program_id '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblcourse c ON sec.course_id = c.course_id '
+			 . 'WHERE e.deleted_at IS NULL AND st.deleted_at IS NULL AND p.deleted_at IS NULL ';
+		
+		// Add filters if provided
+		if ($prog !== '') {
+			$sql .= 'AND st.program_id = ? ';
+			$params[] = $prog;
+		}
+		if ($year !== '') {
+			$sql .= 'AND st.year_level = ? ';
+			$params[] = $year;
+		}
+		
+		$sql .= 'GROUP BY e.student_id, st.student_no, st.first_name, st.last_name, p.program_code, st.year_level, t.term_code, e.is_irregular, e.irregular_courses '
+			 . 'ORDER BY p.program_code, st.year_level, st.last_name, st.first_name';
+		
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} elseif ($table === 'tblenrollment' && $view === 'regular') {
+		$q = trim((string)($_GET['q'] ?? ''));
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$pdo = db()->pdo();
+		$params = [];
+		
+		if ($showDeletedOnly) {
+			$whereParts = ['e.deleted_at IS NOT NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+		} else {
+			$whereParts = ['e.deleted_at IS NULL','sec.deleted_at IS NULL','st.deleted_at IS NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+		}
+		if ($q !== '') {
+			$whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
+			array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
+		}
+		if ($prog !== '') { $whereParts[] = 'st.program_id = ?'; $params[] = $prog; }
+		if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
+		$where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
+		
+		$sql = 'SELECT MIN(e.enrollment_id) AS enrollment_id, e.student_id, MIN(e.deleted_at) AS deleted_at, st.student_no, st.first_name, st.last_name, sec.term_id, t.term_code, '
+			 . 'p.program_code, st.year_level, COUNT(DISTINCT e.enrollment_id) AS section_count '
+			 . 'FROM tblenrollment e '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
+			 . $where
+			 . ' GROUP BY e.student_id, sec.term_id, st.student_no, st.first_name, st.last_name, p.program_code, st.year_level, t.term_code '
+			 . ' ORDER BY st.last_name, st.first_name, t.term_code';
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} elseif ($table === 'tblenrollment' && $view === 'irregular') {
+		$q = trim((string)($_GET['q'] ?? ''));
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$pdo = db()->pdo();
+		$params = [];
+		
+		if ($showDeletedOnly) {
+			$whereParts = ['e.deleted_at IS NOT NULL','e.is_irregular = 1'];
+		} else {
+			$whereParts = ['e.deleted_at IS NULL','e.is_irregular = 1'];
+		}
+		if ($q !== '') {
+			$whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
+			array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
+		}
+		if ($prog !== '') { $whereParts[] = 'st.program_id = ?'; $params[] = $prog; }
+		if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
+		$where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
+		
+		$sql = 'SELECT e.enrollment_id, e.student_id, e.deleted_at, st.student_no, st.first_name, st.last_name, '
+			 . 'sec.term_id, t.term_code, p.program_code, st.year_level, '
+			 . 'e.irregular_courses, '
+			 . 'GROUP_CONCAT(DISTINCT c.course_code ORDER BY c.course_code SEPARATOR ", ") AS courses_from_sections '
+			 . 'FROM tblenrollment e '
+			 . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblcourse c ON sec.course_id = c.course_id '
+			 . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
+			 . $where
+			 . ' GROUP BY e.enrollment_id '
+			 . ' ORDER BY st.last_name, st.first_name, e.enrollment_id';
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} else {
+		list($rows, $total) = list_rows($table, $columns, $primaryKey, $pageSize, 0, $_GET['q'] ?? '', $showDeletedOnly, $filters);
+	}
 	$tableName = ucfirst(str_replace('tbl', '', $table));
 	
+	// Create descriptive filename: TableName_TotalRecords_Date_Time.csv
+	$filename = $tableName . '_Report_' . $total . '_records_' . date('Y-m-d_H-i-s') . '.csv';
+	
 	header('Content-Type: text/csv; charset=utf-8');
-	header('Content-Disposition: attachment; filename=' . $table . '_' . date('Ymd_His') . '.csv');
+	header('Content-Disposition: attachment; filename=' . $filename);
 	$out = fopen('php://output', 'w');
 	
-	// Add university header
-	fputcsv($out, ['Polytechnic University of the Philippines - Taguig Campus']);
-	fputcsv($out, [$tableName . ' Report']);
-	fputcsv($out, ['Total Records: ' . $total]);
-	fputcsv($out, ['Exported on: ' . date('F d, Y H:i:s')]);
+	// Add university header with better formatting
+	fputcsv($out, ['POLYTECHNIC UNIVERSITY OF THE PHILIPPINES - TAGUIG CAMPUS']);
+	fputcsv($out, [strtoupper($tableName) . ' REPORT']);
+	fputcsv($out, ['Total Records:', $total]);
+	fputcsv($out, ['Date:', date('m/d/Y H:i')]);
 	fputcsv($out, []); // Empty row for spacing
 	
-	// Add column headers (excluding deleted_at)
-	$visibleColumns = array_filter($columns, fn($c) => $c['Field'] !== 'deleted_at');
-	fputcsv($out, array_map(fn($c) => $c['Field'], $visibleColumns));
-	
-	// Add data rows (excluding deleted_at)
-	foreach ($rows as $r) { 
-		$rowData = [];
-		foreach ($visibleColumns as $c) {
-			$rowData[] = $r[$c['Field']] ?? '';
+	// Custom column headers for enrollment views
+	if ($table === 'tblenrollment' && $view === 'summary') {
+		// Detailed student list: Student No, Student Name, Program, Year Level, Term, Enrollment Type, Courses
+		fputcsv($out, ['Student No', 'Student Name', 'Program', 'Year Level', 'Term', 'Enrollment Type', 'Courses Enrolled']);
+		foreach ($rows as $r) {
+			$studName = trim((string)($r['last_name'] ?? '') . ', ' . (string)($r['first_name'] ?? ''));
+			$isIrregular = !empty($r['is_irregular']) && $r['is_irregular'] == 1;
+			$enrollmentType = $isIrregular ? 'Irregular' : 'Regular';
+			
+			// Get courses
+			if ($isIrregular && !empty($r['irregular_courses'])) {
+				$courseIds = explode(',', (string)$r['irregular_courses']);
+				$pdo = db()->pdo();
+				$placeholders = implode(',', array_fill(0, count($courseIds), '?'));
+				$courseStmt = $pdo->prepare("SELECT course_code FROM tblcourse WHERE course_id IN ($placeholders)");
+				$courseStmt->execute($courseIds);
+				$courseCodes = $courseStmt->fetchAll(PDO::FETCH_COLUMN);
+				$courses = implode(', ', $courseCodes);
+			} else {
+				$courses = (string)($r['courses_from_sections'] ?? '');
+			}
+			
+			fputcsv($out, [
+				$r['student_no'] ?? '',
+				$studName,
+				$r['program_code'] ?? '',
+				$r['year_level'] ?? '',
+				$r['term_code'] ?? '',
+				$enrollmentType,
+				$courses
+			]);
 		}
-		fputcsv($out, $rowData);
+	} elseif ($table === 'tblenrollment' && $view === 'regular') {
+		// Regular enrollments: Student No, Student Name, Program, Year Level, Term
+		fputcsv($out, ['Student No', 'Student Name', 'Program', 'Year Level', 'Term']);
+		foreach ($rows as $r) {
+			$studName = trim((string)($r['last_name'] ?? '') . ', ' . (string)($r['first_name'] ?? ''));
+			fputcsv($out, [
+				$r['student_no'] ?? '',
+				$studName,
+				$r['program_code'] ?? '',
+				$r['year_level'] ?? '',
+				$r['term_code'] ?? ''
+			]);
+		}
+	} elseif ($table === 'tblenrollment' && $view === 'irregular') {
+		// Irregular enrollments: Student No, Student Name, Program, Year Level, Term, Courses Enrolled
+		fputcsv($out, ['Student No', 'Student Name', 'Program', 'Year Level', 'Term', 'Courses Enrolled']);
+		foreach ($rows as $r) {
+			$studName = trim((string)($r['last_name'] ?? '') . ', ' . (string)($r['first_name'] ?? ''));
+			// Get courses from irregular_courses field
+			$irregularCourseIds = (string)($r['irregular_courses'] ?? '');
+			if ($irregularCourseIds !== '') {
+				$courseIds = explode(',', $irregularCourseIds);
+				$pdo = db()->pdo();
+				$placeholders = implode(',', array_fill(0, count($courseIds), '?'));
+				$courseStmt = $pdo->prepare("SELECT course_code FROM tblcourse WHERE course_id IN ($placeholders)");
+				$courseStmt->execute($courseIds);
+				$courseCodes = $courseStmt->fetchAll(PDO::FETCH_COLUMN);
+				$courses = implode(', ', $courseCodes);
+			} else {
+				$courses = (string)($r['courses_from_sections'] ?? '');
+			}
+			fputcsv($out, [
+				$r['student_no'] ?? '',
+				$studName,
+				$r['program_code'] ?? '',
+				$r['year_level'] ?? '',
+				$r['term_code'] ?? '',
+				$courses
+			]);
+		}
+	} else {
+		// Default behavior for other tables
+		$visibleColumns = array_filter($columns, fn($c) => $c['Field'] !== 'deleted_at' && $c['Field'] !== 'is_deleted');
+		$headerRow = [];
+		foreach ($visibleColumns as $c) {
+			$header = $c['Field'];
+			// Transform column names to be more readable
+			$header = str_replace('_', ' ', $header); // Replace underscores with spaces
+			$header = ucwords($header); // Capitalize each word
+			$headerRow[] = $header;
+		}
+		fputcsv($out, $headerRow);
+		
+		// Add data rows with proper formatting
+		foreach ($rows as $r) { 
+			$rowData = [];
+			foreach ($visibleColumns as $c) {
+				$value = $r[$c['Field']] ?? '';
+				// Format dates nicely if the field contains a date
+				if (strpos($c['Field'], 'date') !== false && $value && $value !== '0000-00-00' && $value !== '0000-00-00 00:00:00') {
+					$timestamp = strtotime($value);
+					if ($timestamp !== false) {
+						$value = date('M d, Y', $timestamp);
+					}
+				}
+				$rowData[] = $value;
+			}
+			fputcsv($out, $rowData);
+		}
 	}
 	
 	fclose($out);
 	exit;
 }
 
-if ($action === 'print') {
+
+if ($action === 'export_pdf') {
 	$tableName = ucfirst(str_replace('tbl', '', $table));
 	$showDeletedOnly = isset($_GET['show_deleted']) && $_GET['show_deleted'] === '1';
-	list($rows, $total) = list_rows($table, $columns, $primaryKey, 100000, 0, $_GET['q'] ?? '', $showDeletedOnly);
+	$view = $_GET['view'] ?? '';
+	
+	// Special handling for enrollment views
+	if ($table === 'tblenrollment' && $view === 'summary') {
+		// Fetch detailed student data grouped by program and year level
+		$pdo = db()->pdo();
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$params = [];
+		
+		$sql = 'SELECT e.student_id, st.student_no, st.first_name, st.last_name, '
+			 . 'p.program_code, st.year_level, t.term_code, '
+			 . 'e.is_irregular, e.irregular_courses, '
+			 . 'GROUP_CONCAT(DISTINCT c.course_code ORDER BY c.course_code SEPARATOR ", ") AS courses_from_sections '
+			 . 'FROM tblenrollment e '
+			 . 'JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'JOIN tblprogram p ON st.program_id = p.program_id '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblcourse c ON sec.course_id = c.course_id '
+			 . 'WHERE e.deleted_at IS NULL AND st.deleted_at IS NULL AND p.deleted_at IS NULL ';
+		
+		// Add filters if provided
+		if ($prog !== '') {
+			$sql .= 'AND st.program_id = ? ';
+			$params[] = $prog;
+		}
+		if ($year !== '') {
+			$sql .= 'AND st.year_level = ? ';
+			$params[] = $year;
+		}
+		
+		$sql .= 'GROUP BY e.student_id, st.student_no, st.first_name, st.last_name, p.program_code, st.year_level, t.term_code, e.is_irregular, e.irregular_courses '
+			 . 'ORDER BY p.program_code, st.year_level, st.last_name, st.first_name';
+		
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} elseif ($table === 'tblenrollment' && $view === 'regular') {
+		$q = trim((string)($_GET['q'] ?? ''));
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$pdo = db()->pdo();
+		$params = [];
+		
+		if ($showDeletedOnly) {
+			$whereParts = ['e.deleted_at IS NOT NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+		} else {
+			$whereParts = ['e.deleted_at IS NULL','sec.deleted_at IS NULL','st.deleted_at IS NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+		}
+		if ($q !== '') {
+			$whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
+			array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
+		}
+		if ($prog !== '') { $whereParts[] = 'st.program_id = ?'; $params[] = $prog; }
+		if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
+		$where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
+		
+		$sql = 'SELECT MIN(e.enrollment_id) AS enrollment_id, e.student_id, MIN(e.deleted_at) AS deleted_at, st.student_no, st.first_name, st.last_name, sec.term_id, t.term_code, '
+			 . 'p.program_code, st.year_level, COUNT(DISTINCT e.enrollment_id) AS section_count '
+			 . 'FROM tblenrollment e '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
+			 . $where
+			 . ' GROUP BY e.student_id, sec.term_id, st.student_no, st.first_name, st.last_name, p.program_code, st.year_level, t.term_code '
+			 . ' ORDER BY st.last_name, st.first_name, t.term_code';
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} elseif ($table === 'tblenrollment' && $view === 'irregular') {
+		$q = trim((string)($_GET['q'] ?? ''));
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$pdo = db()->pdo();
+		$params = [];
+		
+		if ($showDeletedOnly) {
+			$whereParts = ['e.deleted_at IS NOT NULL','e.is_irregular = 1'];
+		} else {
+			$whereParts = ['e.deleted_at IS NULL','e.is_irregular = 1'];
+		}
+		if ($q !== '') {
+			$whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
+			array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
+		}
+		if ($prog !== '') { $whereParts[] = 'st.program_id = ?'; $params[] = $prog; }
+		if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
+		$where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
+		
+		$sql = 'SELECT e.enrollment_id, e.student_id, e.deleted_at, st.student_no, st.first_name, st.last_name, '
+			 . 'sec.term_id, t.term_code, p.program_code, st.year_level, '
+			 . 'e.irregular_courses, '
+			 . 'GROUP_CONCAT(DISTINCT c.course_code ORDER BY c.course_code SEPARATOR ", ") AS courses_from_sections '
+			 . 'FROM tblenrollment e '
+			 . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblcourse c ON sec.course_id = c.course_id '
+			 . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
+			 . $where
+			 . ' GROUP BY e.enrollment_id '
+			 . ' ORDER BY st.last_name, st.first_name, e.enrollment_id';
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} else {
+		list($rows, $total) = list_rows($table, $columns, $primaryKey, 100000, 0, $_GET['q'] ?? '', $showDeletedOnly);
+	}
 	?>
 	<!DOCTYPE html>
 	<html>
@@ -226,7 +764,7 @@ if ($action === 'print') {
 				margin-bottom: 20px;
 			}
 			.university-header h2 {
-				color: #5D3FD3; /* Regal Purple */
+				color: #800000; /* Regal Purple */
 				font-size: 18pt;
 				font-weight: bold;
 				margin: 0;
@@ -234,10 +772,10 @@ if ($action === 'print') {
 				letter-spacing: 0.1em;
 			}
 			h1 {
-				color: #5D3FD3; /* Regal Purple */
+				color: #800000; /* Regal Purple */
 				text-align: center;
 				margin-bottom: 5px;
-				border-bottom: 2px solid #5D3FD3;
+				border-bottom: 2px solid #800000;
 				padding-bottom: 10px;
 				font-size: 24pt;
 			}
@@ -251,22 +789,33 @@ if ($action === 'print') {
 				width: 100%;
 				border-collapse: collapse;
 				margin-top: 20px;
-				font-size: 10pt;
+				font-size: 9pt;
+				box-shadow: 0 2px 4px rgba(0,0,0,0.1);
 			}
 			th, td {
-				border: 1px solid #aaa; /* Defined borders for formal table */
-				padding: 10px;
+				border: 1px solid #333;
+				padding: 12px 8px;
 				text-align: left;
 			}
 			th {
-				background-color: #5D3FD3; /* Regal Purple background */
+				background-color: #800000;
 				color: white;
-				font-weight: bold;
+				font-weight: 700;
 				text-transform: uppercase;
-				letter-spacing: 0.05em;
+				letter-spacing: 0.8px;
+				font-size: 10pt;
+				border: 2px solid #000;
 			}
 			tr:nth-child(even) {
-				background-color: #F3F3FF; /* Very light purple/off-white for zebra striping */
+				background-color: #f9f9f9;
+			}
+			tr:nth-child(odd) {
+				background-color: #ffffff;
+			}
+			td {
+				font-size: 9pt;
+				line-height: 1.5;
+				color: #333;
 			}
 			.footer {
 				margin-top: 50px;
@@ -278,7 +827,7 @@ if ($action === 'print') {
 			}
 			.print-button { /* Renamed for clarity and removing icon */
 				padding: 10px 20px; 
-				background-color: #5D3FD3; 
+				background-color: #800000; 
 				color: white; 
 				border: none; 
 				border-radius: 4px; 
@@ -288,7 +837,7 @@ if ($action === 'print') {
 				transition: background-color 0.3s;
 			}
             .print-button:hover {
-				background-color: #4A32A8; /* Darker purple on hover */
+				background-color: #600000; /* Darker maroon on hover */
 			}
 			@media print {
 				.no-print {
@@ -316,7 +865,7 @@ if ($action === 'print') {
 					width: auto !important;
 				}
 				th {
-					background-color: #5D3FD3 !important;
+					background-color: #800000 !important;
 					color: white !important;
 					font-weight: bold !important;
 					font-size: 7pt !important;
@@ -339,17 +888,523 @@ if ($action === 'print') {
 	</head>
 	<body data-print-date="<?php echo date('F d, Y h:i A'); ?>">
 		<div class="university-header">
+			<img src="pupt_logo.png" alt="PUP Logo" style="width: 120px; height: 120px; display: block; margin: 0 auto 20px;">
 			<h2>Polytechnic University of the Philippines - Taguig Campus</h2>
 		</div>
 		<h1><?php echo $tableName; ?> Report</h1>
         <div class="report-info">
             Total Records: <?php echo $total; ?><br>
-            Printed on: <span id="printedOn"></span>
+            Printed on: <?php echo date('F d, Y \a\t h:i:s A'); ?>
+        </div>
+		
+		<?php
+        // Build display lookups to mirror UI values in print
+        $pdo = db()->pdo();
+        // Section table mappings
+        $printTermCode = [];
+        $printInstructor = [];
+        $printCourseTitle = [];
+        $printPrereqCourseTitle = [];
+
+        if ($table === 'tblsection') {
+            $c = $pdo->query('SELECT course_id, course_title FROM tblcourse');
+            while ($r = $c->fetch()) { $printCourseTitle[$r['course_id']] = (string)($r['course_title'] ?? ''); }
+            $t = $pdo->query('SELECT term_id, term_code FROM tblterm');
+            while ($r = $t->fetch()) { $printTermCode[$r['term_id']] = $r['term_code']; }
+            $i = $pdo->query('SELECT instructor_id, first_name, last_name FROM tblinstructor');
+            while ($r = $i->fetch()) {
+                $name = trim((string)($r['first_name'] ?? '') . ' ' . (string)($r['last_name'] ?? ''));
+                $printInstructor[$r['instructor_id']] = $name !== '' ? $name : (string)$r['instructor_id'];
+            }
+        }
+        // Enrollment table mappings
+        $printEnrollStudent = [];
+        $printEnrollSection = [];
+        if ($table === 'tblenrollment') {
+            $s = $pdo->query('SELECT student_id, student_no, first_name, last_name FROM tblstudent');
+            while ($r = $s->fetch()) {
+                $studNo = (string)($r['student_no'] ?? '');
+                $fname = (string)($r['first_name'] ?? '');
+                $lname = (string)($r['last_name'] ?? '');
+                $fullName = trim($fname . ' ' . $lname);
+                $label = trim($studNo . ($fullName !== '' ? ' - ' . $fullName : ''));
+                if ($label === '') { $label = (string)$r['student_id']; }
+                $printEnrollStudent[$r['student_id']] = $label;
+            }
+            $sec = $pdo->query('SELECT section_id, section_code FROM tblsection');
+            while ($r = $sec->fetch()) {
+                $printEnrollSection[$r['section_id']] = (string)($r['section_code'] ?? '');
+            }
+        }
+        if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true)) {
+            $pdo = db()->pdo();
+            $cstmt = $pdo->query('SELECT course_id, course_title FROM tblcourse');
+            while ($c = $cstmt->fetch()) {
+                $printPrereqCourseTitle[$c['course_id']] = (string)($c['course_title'] ?? '');
+                $cpCourseTitleData[$c['course_id']] = (string)($c['course_title'] ?? '');
+            }
+        }
+        ?>
+		<table>
+			<thead>
+				<tr>
+                    <?php 
+					// Custom columns for enrollment views
+					if ($table === 'tblenrollment' && $view === 'summary'): ?>
+						<th>Student No</th>
+						<th>Student Name</th>
+						<th>Program</th>
+						<th>Year Level</th>
+						<th>Term</th>
+						<th>Type</th>
+						<th>Courses</th>
+					<?php elseif ($table === 'tblenrollment' && $view === 'regular'): ?>
+						<th>Student No</th>
+						<th>Student Name</th>
+						<th>Program</th>
+						<th>Year Level</th>
+						<th>Term</th>
+					<?php elseif ($table === 'tblenrollment' && $view === 'irregular'): ?>
+						<th>Student No</th>
+						<th>Student Name</th>
+						<th>Program</th>
+						<th>Year Level</th>
+						<th>Term</th>
+						<th>Courses Enrolled</th>
+					<?php else: ?>
+						<?php foreach ($columns as $col): ?>
+							<?php
+							// Skip deleted_at and is_deleted columns in print view
+							if ($col['Field'] === 'deleted_at' || $col['Field'] === 'is_deleted') {
+								continue;
+							}
+							
+							$header = $col['Field'];
+							if ($table === 'tblsection' && $header === 'course_id') { $header = 'Course'; }
+							if ($table === 'tblsection' && $header === 'term_id') { $header = 'term_code'; }
+							if ($table === 'tblsection' && $header === 'instructor_id') { $header = 'Instructor'; }
+							if ($table === 'tblenrollment' && $header === 'student_id') { $header = 'Student'; }
+							if ($table === 'tblenrollment' && $header === 'section_id') { $header = 'section_code'; }
+							if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $header === 'prereq_course_id') { $header = 'Prerequisite'; }
+							if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $header === 'course_id') { $header = 'Course'; }
+							?>
+							<th><?php echo htmlspecialchars($header); ?></th>
+						<?php endforeach; ?>
+					<?php endif; ?>
+				</tr>
+			</thead>
+			<tbody>
+				<?php if ($table === 'tblenrollment' && $view === 'summary'): ?>
+					<?php foreach ($rows as $row): ?>
+						<?php
+						$studName = trim((string)($row['last_name'] ?? '') . ', ' . (string)($row['first_name'] ?? ''));
+						$isIrregular = !empty($row['is_irregular']) && $row['is_irregular'] == 1;
+						$enrollmentType = $isIrregular ? 'Irregular' : 'Regular';
+						
+						// Get courses
+						if ($isIrregular && !empty($row['irregular_courses'])) {
+							$courseIds = explode(',', (string)$row['irregular_courses']);
+							$pdo = db()->pdo();
+							$placeholders = implode(',', array_fill(0, count($courseIds), '?'));
+							$courseStmt = $pdo->prepare("SELECT course_code FROM tblcourse WHERE course_id IN ($placeholders)");
+							$courseStmt->execute($courseIds);
+							$courseCodes = $courseStmt->fetchAll(PDO::FETCH_COLUMN);
+							$courses = implode(', ', $courseCodes);
+						} else {
+							$courses = (string)($row['courses_from_sections'] ?? '');
+						}
+						?>
+						<tr>
+							<td><?php echo htmlspecialchars($row['student_no'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($studName); ?></td>
+							<td><?php echo htmlspecialchars($row['program_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['year_level'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['term_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($enrollmentType); ?></td>
+							<td><?php echo htmlspecialchars($courses); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				<?php elseif ($table === 'tblenrollment' && $view === 'regular'): ?>
+					<?php foreach ($rows as $row): ?>
+						<tr>
+							<td><?php echo htmlspecialchars($row['student_no'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars(trim(($row['last_name'] ?? '') . ', ' . ($row['first_name'] ?? ''))); ?></td>
+							<td><?php echo htmlspecialchars($row['program_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['year_level'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['term_code'] ?? ''); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				<?php elseif ($table === 'tblenrollment' && $view === 'irregular'): ?>
+					<?php foreach ($rows as $row): ?>
+						<?php
+						$studName = trim(($row['last_name'] ?? '') . ', ' . ($row['first_name'] ?? ''));
+						$irregularCourseIds = (string)($row['irregular_courses'] ?? '');
+						if ($irregularCourseIds !== '') {
+							$courseIds = explode(',', $irregularCourseIds);
+							$pdo = db()->pdo();
+							$placeholders = implode(',', array_fill(0, count($courseIds), '?'));
+							$courseStmt = $pdo->prepare("SELECT course_code FROM tblcourse WHERE course_id IN ($placeholders)");
+							$courseStmt->execute($courseIds);
+							$courseCodes = $courseStmt->fetchAll(PDO::FETCH_COLUMN);
+							$courses = implode(', ', $courseCodes);
+						} else {
+							$courses = (string)($row['courses_from_sections'] ?? '');
+						}
+						?>
+						<tr>
+							<td><?php echo htmlspecialchars($row['student_no'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($studName); ?></td>
+							<td><?php echo htmlspecialchars($row['program_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['year_level'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['term_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($courses); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				<?php else: ?>
+					<?php foreach ($rows as $row): ?>
+						<tr>
+							<?php foreach ($columns as $col): ?>
+								<?php
+								// Skip deleted_at and is_deleted columns in print view
+								if ($col['Field'] === 'deleted_at' || $col['Field'] === 'is_deleted') {
+									continue;
+								}
+								
+								$field = $col['Field'];
+								$value = $row[$field] ?? '';
+								if ($table === 'tblsection' && $field === 'course_id') {
+									$value = $printCourseTitle[$value] ?? $value;
+								}
+								if ($table === 'tblsection' && $field === 'term_id') {
+									$value = $printTermCode[$value] ?? $value;
+								}
+								if ($table === 'tblsection' && $field === 'instructor_id') {
+									$value = $printInstructor[$value] ?? $value;
+								}
+								if ($table === 'tblenrollment' && $field === 'student_id') {
+									$value = $printEnrollStudent[$value] ?? $value;
+								}
+								if ($table === 'tblenrollment' && $field === 'section_id') {
+									$value = $printEnrollSection[$value] ?? $value;
+								}
+								if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $field === 'prereq_course_id') {
+									$value = $printPrereqCourseTitle[$value] ?? $value;
+								}
+								if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $field === 'course_id') {
+									$value = $cpCourseTitleData[$value] ?? $value;
+								}
+								?>
+								<td><?php echo htmlspecialchars((string)$value); ?></td>
+							<?php endforeach; ?>
+						</tr>
+					<?php endforeach; ?>
+				<?php endif; ?>
+			</tbody>
+		</table>
+		
+		
+		
+		
+        <script>
+            (function(){
+                try {
+                    var el = document.getElementById('printedOn');
+                    if (el) {
+                        var fmt = new Intl.DateTimeFormat('en-PH', {
+                            year: 'numeric', month: 'long', day: '2-digit',
+                            hour: '2-digit', minute: '2-digit', second: '2-digit',
+                            hour12: true, timeZone: 'Asia/Manila'
+                        });
+                        el.textContent = fmt.format(new Date());
+                    }
+                } catch (e) {
+                    // Fallback if Intl/timeZone unsupported
+                    document.getElementById('printedOn').textContent = new Date().toLocaleString();
+                }
+            })();
+			// Auto-open print dialog for PDF export
+			window.addEventListener('load', function(){ window.print(); });
+        </script>
+    </body>
+	</html>
+	<?php
+	exit;
+}
+
+if ($action === 'print') {
+	$tableName = ucfirst(str_replace('tbl', '', $table));
+	$showDeletedOnly = isset($_GET['show_deleted']) && $_GET['show_deleted'] === '1';
+	$view = $_GET['view'] ?? '';
+	
+	// Special handling for enrollment views
+	if ($table === 'tblenrollment' && $view === 'summary') {
+		// Fetch detailed student data grouped by program and year level
+		$pdo = db()->pdo();
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$params = [];
+		
+		$sql = 'SELECT e.student_id, st.student_no, st.first_name, st.last_name, '
+			 . 'p.program_code, st.year_level, t.term_code, '
+			 . 'e.is_irregular, e.irregular_courses, '
+			 . 'GROUP_CONCAT(DISTINCT c.course_code ORDER BY c.course_code SEPARATOR ", ") AS courses_from_sections '
+			 . 'FROM tblenrollment e '
+			 . 'JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'JOIN tblprogram p ON st.program_id = p.program_id '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblcourse c ON sec.course_id = c.course_id '
+			 . 'WHERE e.deleted_at IS NULL AND st.deleted_at IS NULL AND p.deleted_at IS NULL ';
+		
+		// Add filters if provided
+		if ($prog !== '') {
+			$sql .= 'AND st.program_id = ? ';
+			$params[] = $prog;
+		}
+		if ($year !== '') {
+			$sql .= 'AND st.year_level = ? ';
+			$params[] = $year;
+		}
+		
+		$sql .= 'GROUP BY e.student_id, st.student_no, st.first_name, st.last_name, p.program_code, st.year_level, t.term_code, e.is_irregular, e.irregular_courses '
+			 . 'ORDER BY p.program_code, st.year_level, st.last_name, st.first_name';
+		
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} elseif ($table === 'tblenrollment' && $view === 'regular') {
+		$q = trim((string)($_GET['q'] ?? ''));
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$pdo = db()->pdo();
+		$params = [];
+		
+		if ($showDeletedOnly) {
+			$whereParts = ['e.deleted_at IS NOT NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+		} else {
+			$whereParts = ['e.deleted_at IS NULL','sec.deleted_at IS NULL','st.deleted_at IS NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+		}
+		if ($q !== '') {
+			$whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
+			array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
+		}
+		if ($prog !== '') { $whereParts[] = 'st.program_id = ?'; $params[] = $prog; }
+		if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
+		$where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
+		
+		$sql = 'SELECT MIN(e.enrollment_id) AS enrollment_id, e.student_id, MIN(e.deleted_at) AS deleted_at, st.student_no, st.first_name, st.last_name, sec.term_id, t.term_code, '
+			 . 'p.program_code, st.year_level, COUNT(DISTINCT e.enrollment_id) AS section_count '
+			 . 'FROM tblenrollment e '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
+			 . $where
+			 . ' GROUP BY e.student_id, sec.term_id, st.student_no, st.first_name, st.last_name, p.program_code, st.year_level, t.term_code '
+			 . ' ORDER BY st.last_name, st.first_name, t.term_code';
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} elseif ($table === 'tblenrollment' && $view === 'irregular') {
+		$q = trim((string)($_GET['q'] ?? ''));
+		$prog = trim((string)($_GET['program_id'] ?? ''));
+		$year = trim((string)($_GET['year_level'] ?? ''));
+		$pdo = db()->pdo();
+		$params = [];
+		
+		if ($showDeletedOnly) {
+			$whereParts = ['e.deleted_at IS NOT NULL','e.is_irregular = 1'];
+		} else {
+			$whereParts = ['e.deleted_at IS NULL','e.is_irregular = 1'];
+		}
+		if ($q !== '') {
+			$whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
+			array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
+		}
+		if ($prog !== '') { $whereParts[] = 'st.program_id = ?'; $params[] = $prog; }
+		if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
+		$where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
+		
+		$sql = 'SELECT e.enrollment_id, e.student_id, e.deleted_at, st.student_no, st.first_name, st.last_name, '
+			 . 'sec.term_id, t.term_code, p.program_code, st.year_level, '
+			 . 'e.irregular_courses, '
+			 . 'GROUP_CONCAT(DISTINCT c.course_code ORDER BY c.course_code SEPARATOR ", ") AS courses_from_sections '
+			 . 'FROM tblenrollment e '
+			 . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+			 . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+			 . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+			 . 'LEFT JOIN tblcourse c ON sec.course_id = c.course_id '
+			 . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
+			 . $where
+			 . ' GROUP BY e.enrollment_id '
+			 . ' ORDER BY st.last_name, st.first_name, e.enrollment_id';
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute($params);
+		$rows = $stmt->fetchAll();
+		$total = count($rows);
+	} else {
+		list($rows, $total) = list_rows($table, $columns, $primaryKey, 100000, 0, $_GET['q'] ?? '', $showDeletedOnly);
+	}
+	?>
+	<!DOCTYPE html>
+	<html>
+	<head>
+		<meta charset="UTF-8">
+		<title><?php echo $tableName; ?> Report</title>
+		<style>
+			body {
+				font-family: 'Times New Roman', Times, serif; /* More formal font */
+				margin: 40px; /* Increased margin for print look */
+				color: #333;
+			}
+			.university-header {
+				text-align: center;
+				margin-bottom: 20px;
+			}
+			.university-header h2 {
+				color: #800000; /* Regal Purple */
+				font-size: 18pt;
+				font-weight: bold;
+				margin: 0;
+				text-transform: uppercase;
+				letter-spacing: 0.1em;
+			}
+			h1 {
+				color: #800000; /* Regal Purple */
+				text-align: center;
+				margin-bottom: 5px;
+				border-bottom: 2px solid #800000;
+				padding-bottom: 10px;
+				font-size: 24pt;
+			}
+			.report-info {
+				text-align: center;
+				color: #555;
+				margin-bottom: 30px;
+				font-size: 10pt;
+			}
+			table {
+				width: 100%;
+				border-collapse: collapse;
+				margin-top: 20px;
+				font-size: 9pt;
+				box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+			}
+			th, td {
+				border: 1px solid #333;
+				padding: 12px 8px;
+				text-align: left;
+			}
+			th {
+				background-color: #800000;
+				color: white;
+				font-weight: 700;
+				text-transform: uppercase;
+				letter-spacing: 0.8px;
+				font-size: 10pt;
+				border: 2px solid #000;
+			}
+			tr:nth-child(even) {
+				background-color: #f9f9f9;
+			}
+			tr:nth-child(odd) {
+				background-color: #ffffff;
+			}
+			td {
+				font-size: 9pt;
+				line-height: 1.5;
+				color: #333;
+			}
+			.footer {
+				margin-top: 50px;
+				text-align: right;
+				color: #777;
+				font-size: 8pt;
+				border-top: 1px solid #ddd;
+				padding-top: 10px;
+			}
+			.print-button { /* Renamed for clarity and removing icon */
+				padding: 10px 20px; 
+				background-color: #800000; 
+				color: white; 
+				border: none; 
+				border-radius: 4px; 
+				cursor: pointer; 
+				margin-bottom: 20px;
+				font-size: 12pt;
+				transition: background-color 0.3s;
+			}
+            .print-button:hover {
+				background-color: #600000; /* Darker maroon on hover */
+			}
+			@media print {
+				.no-print {
+					display: none;
+				}
+				body {
+					margin: 0;
+					padding: 0;
+					font-size: 8pt;
+				}
+				table {
+					width: 100% !important;
+					border-collapse: collapse !important;
+					font-size: 7pt !important;
+					table-layout: auto !important;
+				}
+				th, td {
+					padding: 2px 3px !important;
+					border: 1px solid #000 !important;
+					font-size: 7pt !important;
+					white-space: nowrap !important;
+					overflow: visible !important;
+					text-overflow: clip !important;
+					max-width: none !important;
+					width: auto !important;
+				}
+				th {
+					background-color: #800000 !important;
+					color: white !important;
+					font-weight: bold !important;
+					font-size: 7pt !important;
+				}
+				tr:nth-child(even) {
+					background-color: #F3F3FF !important;
+				}
+                @page {
+                    margin: 0.5in;
+                    size: A4 landscape;
+                    @bottom-center {
+                        content: "Page " counter(page) " of " counter(pages);
+                        font-size: 8pt;
+                        color: #666;
+                    }
+                }
+			}
+            /* Remove manual page-number/print-date elements; rely on @page footer only */
+		</style>
+	</head>
+	<body data-print-date="<?php echo date('F d, Y h:i A'); ?>">
+		<div class="university-header">
+			<img src="pupt_logo.png" alt="PUP Logo" style="width: 120px; height: 120px; display: block; margin: 0 auto 20px;">
+			<h2>Polytechnic University of the Philippines - Taguig Campus</h2>
+		</div>
+		<h1><?php echo $tableName; ?> Report</h1>
+        <div class="report-info">
+            Total Records: <?php echo $total; ?><br>
+            Printed on: <?php echo date('F d, Y \a\t h:i:s A'); ?>
         </div>
 		
 		<button class="no-print print-button" onclick="window.print()">
 			Print Report
 		</button>
+		<?php if ($table === 'tblcourse'): ?>
+		<script>
+		window.addEventListener('load', function(){ window.print(); });
+		</script>
+		<?php endif; ?>
 		
         <?php
         // Build display lookups to mirror UI values in print
@@ -402,64 +1457,157 @@ if ($action === 'print') {
 		<table>
 			<thead>
 				<tr>
-                    <?php foreach ($columns as $col): ?>
-                        <?php
-                        // Skip deleted_at column in print view
-                        if ($col['Field'] === 'deleted_at') {
-                            continue;
-                        }
-                        
-                        $header = $col['Field'];
-                        if ($table === 'tblsection' && $header === 'course_id') { $header = 'Course'; }
-                        if ($table === 'tblsection' && $header === 'term_id') { $header = 'term_code'; }
-                        if ($table === 'tblsection' && $header === 'instructor_id') { $header = 'Instructor'; }
-                        if ($table === 'tblenrollment' && $header === 'student_id') { $header = 'Student'; }
-                        if ($table === 'tblenrollment' && $header === 'section_id') { $header = 'section_code'; }
-                        if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $header === 'prereq_course_id') { $header = 'Prerequisite'; }
-                        if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $header === 'course_id') { $header = 'Course'; }
-                        ?>
-                        <th><?php echo htmlspecialchars($header); ?></th>
-                    <?php endforeach; ?>
+                    <?php 
+					// Custom columns for enrollment views
+					if ($table === 'tblenrollment' && $view === 'summary'): ?>
+						<th>Student No</th>
+						<th>Student Name</th>
+						<th>Program</th>
+						<th>Year Level</th>
+						<th>Term</th>
+						<th>Type</th>
+						<th>Courses</th>
+					<?php elseif ($table === 'tblenrollment' && $view === 'regular'): ?>
+						<th>Student No</th>
+						<th>Student Name</th>
+						<th>Program</th>
+						<th>Year Level</th>
+						<th>Term</th>
+					<?php elseif ($table === 'tblenrollment' && $view === 'irregular'): ?>
+						<th>Student No</th>
+						<th>Student Name</th>
+						<th>Program</th>
+						<th>Year Level</th>
+						<th>Term</th>
+						<th>Courses Enrolled</th>
+					<?php else: ?>
+						<?php foreach ($columns as $col): ?>
+							<?php
+							// Skip deleted_at and is_deleted columns in print view
+							if ($col['Field'] === 'deleted_at' || $col['Field'] === 'is_deleted') {
+								continue;
+							}
+							
+							$header = $col['Field'];
+							if ($table === 'tblsection' && $header === 'course_id') { $header = 'Course'; }
+							if ($table === 'tblsection' && $header === 'term_id') { $header = 'term_code'; }
+							if ($table === 'tblsection' && $header === 'instructor_id') { $header = 'Instructor'; }
+							if ($table === 'tblenrollment' && $header === 'student_id') { $header = 'Student'; }
+							if ($table === 'tblenrollment' && $header === 'section_id') { $header = 'section_code'; }
+							if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $header === 'prereq_course_id') { $header = 'Prerequisite'; }
+							if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $header === 'course_id') { $header = 'Course'; }
+							?>
+							<th><?php echo htmlspecialchars($header); ?></th>
+						<?php endforeach; ?>
+					<?php endif; ?>
 				</tr>
 			</thead>
 			<tbody>
-				<?php foreach ($rows as $row): ?>
-					<tr>
-                        <?php foreach ($columns as $col): ?>
-                            <?php
-                            // Skip deleted_at column in print view
-                            if ($col['Field'] === 'deleted_at') {
-                                continue;
-                            }
-                            
-                            $field = $col['Field'];
-                            $value = $row[$field] ?? '';
-                            if ($table === 'tblsection' && $field === 'course_id') {
-                                $value = $printCourseTitle[$value] ?? $value;
-                            }
-                            if ($table === 'tblsection' && $field === 'term_id') {
-                                $value = $printTermCode[$value] ?? $value;
-                            }
-                            if ($table === 'tblsection' && $field === 'instructor_id') {
-                                $value = $printInstructor[$value] ?? $value;
-                            }
-                            if ($table === 'tblenrollment' && $field === 'student_id') {
-                                $value = $printEnrollStudent[$value] ?? $value;
-                            }
-                            if ($table === 'tblenrollment' && $field === 'section_id') {
-                                $value = $printEnrollSection[$value] ?? $value;
-                            }
-                            if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $field === 'prereq_course_id') {
-                                $value = $printPrereqCourseTitle[$value] ?? $value;
-                            }
-                            if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $field === 'course_id') {
-                                $value = $cpCourseTitleData[$value] ?? $value;
-                            }
-                            ?>
-                            <td><?php echo htmlspecialchars((string)$value); ?></td>
-                        <?php endforeach; ?>
-					</tr>
-				<?php endforeach; ?>
+				<?php if ($table === 'tblenrollment' && $view === 'summary'): ?>
+					<?php foreach ($rows as $row): ?>
+						<?php
+						$studName = trim((string)($row['last_name'] ?? '') . ', ' . (string)($row['first_name'] ?? ''));
+						$isIrregular = !empty($row['is_irregular']) && $row['is_irregular'] == 1;
+						$enrollmentType = $isIrregular ? 'Irregular' : 'Regular';
+						
+						// Get courses
+						if ($isIrregular && !empty($row['irregular_courses'])) {
+							$courseIds = explode(',', (string)$row['irregular_courses']);
+							$pdo = db()->pdo();
+							$placeholders = implode(',', array_fill(0, count($courseIds), '?'));
+							$courseStmt = $pdo->prepare("SELECT course_code FROM tblcourse WHERE course_id IN ($placeholders)");
+							$courseStmt->execute($courseIds);
+							$courseCodes = $courseStmt->fetchAll(PDO::FETCH_COLUMN);
+							$courses = implode(', ', $courseCodes);
+						} else {
+							$courses = (string)($row['courses_from_sections'] ?? '');
+						}
+						?>
+						<tr>
+							<td><?php echo htmlspecialchars($row['student_no'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($studName); ?></td>
+							<td><?php echo htmlspecialchars($row['program_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['year_level'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['term_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($enrollmentType); ?></td>
+							<td><?php echo htmlspecialchars($courses); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				<?php elseif ($table === 'tblenrollment' && $view === 'regular'): ?>
+					<?php foreach ($rows as $row): ?>
+						<tr>
+							<td><?php echo htmlspecialchars($row['student_no'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars(trim(($row['last_name'] ?? '') . ', ' . ($row['first_name'] ?? ''))); ?></td>
+							<td><?php echo htmlspecialchars($row['program_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['year_level'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['term_code'] ?? ''); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				<?php elseif ($table === 'tblenrollment' && $view === 'irregular'): ?>
+					<?php foreach ($rows as $row): ?>
+						<?php
+						$studName = trim(($row['last_name'] ?? '') . ', ' . ($row['first_name'] ?? ''));
+						$irregularCourseIds = (string)($row['irregular_courses'] ?? '');
+						if ($irregularCourseIds !== '') {
+							$courseIds = explode(',', $irregularCourseIds);
+							$pdo = db()->pdo();
+							$placeholders = implode(',', array_fill(0, count($courseIds), '?'));
+							$courseStmt = $pdo->prepare("SELECT course_code FROM tblcourse WHERE course_id IN ($placeholders)");
+							$courseStmt->execute($courseIds);
+							$courseCodes = $courseStmt->fetchAll(PDO::FETCH_COLUMN);
+							$courses = implode(', ', $courseCodes);
+						} else {
+							$courses = (string)($row['courses_from_sections'] ?? '');
+						}
+						?>
+						<tr>
+							<td><?php echo htmlspecialchars($row['student_no'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($studName); ?></td>
+							<td><?php echo htmlspecialchars($row['program_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['year_level'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($row['term_code'] ?? ''); ?></td>
+							<td><?php echo htmlspecialchars($courses); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				<?php else: ?>
+					<?php foreach ($rows as $row): ?>
+						<tr>
+							<?php foreach ($columns as $col): ?>
+								<?php
+								// Skip deleted_at and is_deleted columns in print view
+								if ($col['Field'] === 'deleted_at' || $col['Field'] === 'is_deleted') {
+									continue;
+								}
+								
+								$field = $col['Field'];
+								$value = $row[$field] ?? '';
+								if ($table === 'tblsection' && $field === 'course_id') {
+									$value = $printCourseTitle[$value] ?? $value;
+								}
+								if ($table === 'tblsection' && $field === 'term_id') {
+									$value = $printTermCode[$value] ?? $value;
+								}
+								if ($table === 'tblsection' && $field === 'instructor_id') {
+									$value = $printInstructor[$value] ?? $value;
+								}
+								if ($table === 'tblenrollment' && $field === 'student_id') {
+									$value = $printEnrollStudent[$value] ?? $value;
+								}
+								if ($table === 'tblenrollment' && $field === 'section_id') {
+									$value = $printEnrollSection[$value] ?? $value;
+								}
+								if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $field === 'prereq_course_id') {
+									$value = $printPrereqCourseTitle[$value] ?? $value;
+								}
+								if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $field === 'course_id') {
+									$value = $cpCourseTitleData[$value] ?? $value;
+								}
+								?>
+								<td><?php echo htmlspecialchars((string)$value); ?></td>
+							<?php endforeach; ?>
+						</tr>
+					<?php endforeach; ?>
+				<?php endif; ?>
 			</tbody>
 		</table>
 		
@@ -490,11 +1638,89 @@ if ($action === 'print') {
 	exit;
 }
 
+// AJAX endpoint: get enrollment data
+if ($action === 'get_enrollment_data' && $table === 'tblenrollment') {
+    header('Content-Type: application/json');
+    $pdo = db()->pdo();
+    
+    try {
+        $sql = "SELECT 
+                    e.enrollment_id,
+                    s.student_no,
+                    CONCAT(s.last_name, ', ', s.first_name) as student_name,
+                    p.program_code,
+                    s.year_level,
+                    sec.section_code,
+                    e.date_enrolled,
+                    e.status,
+                    e.is_irregular
+                FROM tblenrollment e
+                JOIN tblstudent s ON e.student_id = s.student_id
+                JOIN tblprogram p ON s.program_id = p.program_id
+                LEFT JOIN tblsection sec ON e.section_id = sec.section_id
+                WHERE e.deleted_at IS NULL
+                ORDER BY e.date_enrolled DESC";
+        
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute();
+        $enrollments = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        
+        echo json_encode([
+            'success' => true,
+            'data' => $enrollments
+        ]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode([
+            'success' => false,
+            'message' => 'Error fetching enrollment data: ' . $e->getMessage()
+        ]);
+    }
+    exit;
+}
+
+// AJAX endpoint: get students by program and year level (for enrollment)
+if ($action === 'get_students' && $table === 'tblenrollment') {
+    header('Content-Type: application/json');
+    
+    $programId = (int)($_GET['program_id'] ?? 0);
+    $yearLevel = (int)($_GET['year_level'] ?? 0);
+    
+    if (!$programId || !$yearLevel) {
+        echo json_encode(['success' => false, 'message' => 'Missing program_id or year_level']);
+        exit;
+    }
+    
+    try {
+        $pdo = db()->pdo();
+        $sql = 'SELECT DISTINCT s.student_id, s.student_no, s.first_name, s.middle_initial, s.last_name, 
+                       s.contact_number, s.email, p.program_code, sec.section_code, 
+                       e.is_irregular, e.date_enrolled AS enrollment_date
+                FROM tblstudent s
+                JOIN tblprogram p ON s.program_id = p.program_id
+                JOIN tblenrollment e ON s.student_id = e.student_id
+                LEFT JOIN tblsection sec ON e.section_id = sec.section_id
+                WHERE s.program_id = ? AND s.year_level = ? 
+                AND e.deleted_at IS NULL AND s.deleted_at IS NULL
+                ORDER BY s.last_name, s.first_name, e.date_enrolled DESC';
+        
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([$programId, $yearLevel]);
+        $students = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        
+        echo json_encode(['success' => true, 'students' => $students]);
+    } catch (Exception $e) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'message' => 'Error fetching students: ' . $e->getMessage()]);
+    }
+    exit;
+}
+
 // AJAX endpoint: return edit form HTML for modal (handle early and exit)
 if ($action === 'edit_form' && $primaryKey) {
     $pdo = db()->pdo();
     $id = $_GET['id'] ?? '';
-    $stmt = $pdo->prepare('SELECT * FROM `' . $table . '` WHERE `' . $primaryKey . '` = ? AND `deleted_at` IS NULL');
+	$stmt = $pdo->prepare('SELECT * FROM `' . $table . '` WHERE `' . $primaryKey . '` = ? AND `deleted_at` IS NULL');
     $stmt->execute([$id]);
     $row = $stmt->fetch();
     if (!$row) {
@@ -587,14 +1813,113 @@ if ($action === 'create' && request_method() === 'POST') {
 		if (!array_key_exists('is_irregular', $_POST)) { $_POST['is_irregular'] = 0; }
 		if (!array_key_exists('irregular_courses', $_POST)) { $_POST['irregular_courses'] = null; }
 	}
-	create_row($table, $columns, $primaryKey, $_POST);
-	redirect(base_url() . '?table=' . urlencode($table) . '&success=created');
+	try {
+		create_row($table, $columns, $primaryKey, $_POST);
+		redirect(base_url() . '?table=' . urlencode($table) . '&success=created');
+	} catch (PDOException $e) {
+		// Check if it's a duplicate entry error
+		if ($e->getCode() == 23000 && strpos($e->getMessage(), 'Duplicate entry') !== false) {
+			// Extract the duplicate value and field from error message
+			preg_match("/Duplicate entry '(.+?)' for key '(.+?)'/", $e->getMessage(), $matches);
+			$duplicateValue = $matches[1] ?? 'unknown';
+			$duplicateKey = $matches[2] ?? 'field';
+			
+			// Make error message more user-friendly
+			$fieldName = $duplicateKey;
+			if (strpos($duplicateKey, 'PRIMARY') !== false) {
+				$fieldName = 'ID';
+			} elseif (preg_match('/\.(.+)$/', $duplicateKey, $m)) {
+				$fieldName = $m[1];
+			}
+			
+			render_header('Create ' . humanize_table($table));
+			echo '<div id="duplicateModal" class="modal show">';
+			echo '<div class="modal-content">';
+			echo '<div class="modal-header">';
+			echo '<span class="error-icon">⚠️</span> Duplicate Entry Error!';
+			echo '</div>';
+			echo '<div class="modal-body">';
+			echo '<p style="font-size: 14px; line-height: 1.6; color: #333;">The value <strong style="background: #ffe6e6; padding: 2px 8px; border-radius: 3px; font-family: monospace;">' . h($duplicateValue) . '</strong> already exists for field <strong>' . h(str_replace('_', ' ', ucwords($fieldName, '_'))) . '</strong>.</p>';
+			echo '<p style="font-size: 14px; color: #666;">Would you like to try again with a different value?</p>';
+			echo '</div>';
+			echo '<div class="modal-footer">';
+			echo '<button class="btn success" onclick="closeModal()">Yes, Try Again</button>';
+			echo '<a class="btn secondary" href="' . h(base_url() . '?table=' . urlencode($table)) . '">No, Cancel</a>';
+			echo '</div>';
+			echo '</div>';
+			echo '</div>';
+			echo '<script>';
+			echo 'function closeModal() { document.getElementById("duplicateModal").style.display = "none"; }';
+			echo '</script>';
+			echo form_html($table, $columns, $primaryKey, $_POST, true);
+			render_footer();
+			exit;
+		}
+		// Handle other database errors
+		render_header('Create ' . humanize_table($table));
+		echo '<div class="alert error">';
+		echo '<strong>Database Error:</strong><br>';
+		echo 'Error Code: ' . h($e->getCode()) . '<br>';
+		echo 'Message: ' . h($e->getMessage());
+		echo '</div>';
+		echo form_html($table, $columns, $primaryKey, $_POST, true);
+		render_footer();
+		exit;
+	} catch (Exception $e) {
+		// Handle any other errors
+		render_header('Create ' . humanize_table($table));
+		echo '<div class="alert error">';
+		echo '<strong>Error:</strong><br>';
+		echo h($e->getMessage());
+		echo '</div>';
+		echo form_html($table, $columns, $primaryKey, $_POST, true);
+		render_footer();
+		exit;
+	}
 }
 
 if ($action === 'update' && request_method() === 'POST') {
 	$id = $_GET['id'] ?? '';
-	update_row($table, $columns, $primaryKey, $id, $_POST);
-	redirect(base_url() . '?table=' . urlencode($table) . '&success=updated');
+	try {
+		update_row($table, $columns, $primaryKey, $id, $_POST);
+		redirect(base_url() . '?table=' . urlencode($table) . '&success=updated');
+	} catch (PDOException $e) {
+		// Check if it's a duplicate entry error
+		if ($e->getCode() == 23000 && strpos($e->getMessage(), 'Duplicate entry') !== false) {
+			preg_match("/Duplicate entry '(.+?)' for key '(.+?)'/", $e->getMessage(), $matches);
+			$duplicateValue = $matches[1] ?? 'unknown';
+			$duplicateKey = $matches[2] ?? 'field';
+			
+			// Make error message more user-friendly
+			$fieldName = $duplicateKey;
+			if (strpos($duplicateKey, 'PRIMARY') !== false) {
+				$fieldName = 'ID';
+			} elseif (preg_match('/\.(.+)$/', $duplicateKey, $m)) {
+				$fieldName = $m[1];
+			}
+			
+			render_header('Update ' . humanize_table($table));
+			echo '<div id="duplicateModal" class="modal show">';
+			echo '<div class="modal-content">';
+			echo '<div class="modal-header">';
+			echo '<span class="error-icon">⚠️</span> Duplicate Entry Error!';
+			echo '</div>';
+			echo '<div class="modal-body">';
+			echo '<p style="font-size: 14px; line-height: 1.6; color: #333;">The value <strong style="background: #ffe6e6; padding: 2px 8px; border-radius: 3px; font-family: monospace;">' . h($duplicateValue) . '</strong> already exists for field <strong>' . h(str_replace('_', ' ', ucwords($fieldName, '_'))) . '</strong>.</p>';
+			echo '<p style="font-size: 14px; color: #666;">This record cannot be updated with a duplicate value. Would you like to try again?</p>';
+			echo '</div>';
+			echo '<div class="modal-footer">';
+			echo '<a class="btn success" href="' . h(base_url() . '?table=' . urlencode($table) . '&action=edit&id=' . urlencode($id)) . '">Yes, Try Again</a>';
+			echo '<a class="btn secondary" href="' . h(base_url() . '?table=' . urlencode($table)) . '">No, Back to List</a>';
+			echo '</div>';
+			echo '</div>';
+			echo '</div>';
+			render_footer();
+			exit;
+		}
+		// Re-throw other exceptions
+		throw $e;
+	}
 }
 
 if ($action === 'delete' && request_method() === 'POST') {
@@ -628,9 +1953,16 @@ if ($table === 'tblenrollment' && $action === 'irregular') {
     $q = trim((string)($_GET['q'] ?? ''));
     $prog = trim((string)($_GET['program_id'] ?? ''));
     $year = trim((string)($_GET['year_level'] ?? ''));
+    $showDeletedOnly = isset($_GET['show_deleted']) && $_GET['show_deleted'] === '1';
     $pdo = db()->pdo();
     $params = [];
-    $whereParts = ['e.deleted_at IS NULL','sec.deleted_at IS NULL','st.deleted_at IS NULL','e.is_irregular = 1'];
+    
+    // Modify WHERE clause based on show deleted flag
+    if ($showDeletedOnly) {
+        $whereParts = ['e.deleted_at IS NOT NULL','e.is_irregular = 1'];
+    } else {
+        $whereParts = ['e.deleted_at IS NULL','e.is_irregular = 1'];
+    }
     if ($q !== '') {
         $whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
         array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
@@ -638,36 +1970,74 @@ if ($table === 'tblenrollment' && $action === 'irregular') {
     if ($prog !== '') { $whereParts[] = 'st.program_id = ?'; $params[] = $prog; }
     if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
     $where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
-    $sql = 'SELECT e.student_id, st.student_no, st.first_name, st.last_name, sec.term_id, t.term_code, COUNT(*) AS distinct_sections '
+    $sql = 'SELECT e.enrollment_id, e.student_id, e.deleted_at, st.student_no, st.first_name, st.last_name, '
+         . 'sec.term_id, t.term_code, p.program_code, st.year_level, '
+         . 'e.irregular_courses, '
+         . 'GROUP_CONCAT(DISTINCT c.course_code ORDER BY c.course_code SEPARATOR ", ") AS courses_from_sections '
          . 'FROM tblenrollment e '
-         . 'JOIN tblsection sec ON e.section_id = sec.section_id '
-         . 'JOIN tblstudent st ON e.student_id = st.student_id '
-         . 'JOIN tblterm t ON sec.term_id = t.term_id '
+         . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+         . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+         . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+         . 'LEFT JOIN tblcourse c ON sec.course_id = c.course_id '
+         . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
          . $where
-         . ' GROUP BY e.student_id, sec.term_id '
-         . ' ORDER BY st.last_name, st.first_name, t.term_code';
+         . ' GROUP BY e.enrollment_id '
+         . ' ORDER BY st.last_name, st.first_name, e.enrollment_id';
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
     $rows = $stmt->fetchAll();
 
+    // Build export/print URLs for irregular enrollments
+    $base = base_url();
+    $exportUrl = $base . '?table=' . urlencode($table) . '&action=export_csv&view=irregular&q=' . urlencode($q);
+    $printUrl = $base . '?table=' . urlencode($table) . '&action=print&view=irregular&q=' . urlencode($q);
+    $pdfUrl = $base . '?table=' . urlencode($table) . '&action=export_pdf&view=irregular&q=' . urlencode($q);
+    if ($showDeletedOnly) {
+        $exportUrl .= '&show_deleted=1';
+        $printUrl .= '&show_deleted=1';
+        $pdfUrl .= '&show_deleted=1';
+    }
+    if ($prog !== '') {
+        $exportUrl .= '&program_id=' . urlencode($prog);
+        $printUrl .= '&program_id=' . urlencode($prog);
+        $pdfUrl .= '&program_id=' . urlencode($prog);
+    }
+    if ($year !== '') {
+        $exportUrl .= '&year_level=' . urlencode($year);
+        $printUrl .= '&year_level=' . urlencode($year);
+        $pdfUrl .= '&year_level=' . urlencode($year);
+    }
+
     render_header('Irregular Enrollments');
     echo '<div class="page-header">'
         . '<div class="title">Irregular Enrollments</div>'
-        . '<div class="subtitle">Derived from ' . h($table) . '</div>'
         . '</div>';
 
-    // Simple search bar for irregular list
+    // Toolbar with search and export buttons
     echo '<div class="toolbar">';
     echo '<form method="get" class="search-form">';
     echo '<input type="hidden" name="table" value="' . h($table) . '">';
     echo '<input type="hidden" name="action" value="irregular">';
+    if ($showDeletedOnly) { echo '<input type="hidden" name="show_deleted" value="1">'; }
     if ($prog !== '') { echo '<input type="hidden" name="program_id" value="' . h($prog) . '">'; }
     if ($year !== '') { echo '<input type="hidden" name="year_level" value="' . h($year) . '">'; }
     echo '<input class="input short-input" type="text" name="q" placeholder="Search Student" maxlength="100" value="' . h($q) . '">';
     echo '<button class="btn" type="submit">Search</button>';
-    echo '<div class="button-row">'
-        . '<a class="btn secondary" href="' . h(base_url() . '?table=' . urlencode($table)) . '">Back to All Enrollments</a>'
-        . '</div>';
+    echo '<div class="button-row">';
+    echo '<a class="btn btn-back" href="' . h($base . '?table=' . urlencode($table)) . '">Back to All Enrollments</a>';
+    echo '<a class="btn secondary" href="' . h($exportUrl) . '">Export CSV</a>';
+    echo '<a class="btn secondary" target="_blank" href="' . h($printUrl) . '">Print</a>';
+    echo '<a class="btn secondary" target="_blank" href="' . h($pdfUrl) . '">Export PDF</a>';
+    // Show Deleted Records toggle button
+    $toggleUrl = $base . '?table=' . urlencode($table) . '&action=irregular&q=' . urlencode($q);
+    if ($prog !== '') { $toggleUrl .= '&program_id=' . urlencode($prog); }
+    if ($year !== '') { $toggleUrl .= '&year_level=' . urlencode($year); }
+    if ($showDeletedOnly) {
+        echo '<a href="' . h($toggleUrl) . '" class="btn success toggle">Show Active Records</a>';
+    } else {
+        echo '<a href="' . h($toggleUrl . '&show_deleted=1') . '" class="btn danger toggle">Show Deleted Records</a>';
+    }
+    echo '</div>';
     echo '</form>';
     echo '</div>';
 
@@ -675,21 +2045,59 @@ if ($table === 'tblenrollment' && $action === 'irregular') {
     echo '<table class="grid"><thead><tr>'
         . '<th>Student No</th>'
         . '<th>Student Name</th>'
+        . '<th>Program</th>'
+        . '<th>Year Level</th>'
         . '<th>Term</th>'
-        . '<th>Distinct Sections</th>'
+        . '<th>Courses Enrolled</th>'
+        . '<th>Actions</th>'
         . '</tr></thead><tbody>';
     if (!empty($rows)) {
         foreach ($rows as $r) {
             $studName = trim((string)($r['last_name'] ?? '') . ', ' . (string)($r['first_name'] ?? ''));
+            $program = (string)($r['program_code'] ?? 'N/A');
+            $yearLevel = (string)($r['year_level'] ?? 'N/A');
+            
+            // For irregular enrollments, show courses from irregular_courses field
+            // The irregular_courses field contains course IDs, we need to convert to course codes
+            $irregularCourseIds = (string)($r['irregular_courses'] ?? '');
+            if ($irregularCourseIds !== '') {
+                // Fetch course codes for the irregular course IDs
+                $courseIds = explode(',', $irregularCourseIds);
+                $pdo = db()->pdo();
+                $placeholders = implode(',', array_fill(0, count($courseIds), '?'));
+                $courseStmt = $pdo->prepare("SELECT course_code FROM tblcourse WHERE course_id IN ($placeholders)");
+                $courseStmt->execute($courseIds);
+                $courseCodes = $courseStmt->fetchAll(PDO::FETCH_COLUMN);
+                $courses = implode(', ', $courseCodes);
+            } else {
+                $courses = (string)($r['courses_from_sections'] ?? 'N/A');
+            }
+            
+            $enrollId = (string)($r['enrollment_id'] ?? '');
+            $isDeleted = !empty($r['deleted_at']);
             echo '<tr>'
                 . '<td>' . h((string)($r['student_no'] ?? '')) . '</td>'
                 . '<td>' . h($studName) . '</td>'
-                . '<td>' . h((string)($r['term_code'] ?? '')) . '</td>'
-                . '<td>' . h((string)($r['distinct_sections'] ?? '')) . '</td>'
+                . '<td>' . h($program) . '</td>'
+                . '<td>' . h($yearLevel) . '</td>'
+                . '<td>' . h((string)($r['term_code'] ?? 'N/A')) . '</td>'
+                . '<td>' . h($courses) . '</td>'
+                . '<td>';
+            if ($isDeleted) {
+                // Show restore button for deleted records
+                echo '<form method="post" action="' . h($base . '?table=' . urlencode($table) . '&action=restore&id=' . urlencode($enrollId)) . '" style="display:inline-block">'
+                    . '<button type="submit" class="btn success" onclick="return confirm(\'Restore this enrollment?\');">Restore</button>'
+                    . '</form>';
+            } else {
+                // Show edit and delete buttons for active records
+                echo '<a class="btn-action" href="#" onclick="openEditModal(\'' . h($table) . '\', \'' . h($enrollId) . '\'); return false;">Edit</a> '
+                    . '<a class="btn-action delete" href="#" onclick="showDeleteModal(\'' . h($base . '?table=' . urlencode($table) . '&action=delete&id=' . urlencode($enrollId)) . '\', \'Are you sure you want to delete this enrollment?\'); return false;">Delete</a>';
+            }
+            echo '</td>'
                 . '</tr>';
         }
     } else {
-        echo '<tr><td colspan="4"><em>No irregular enrollments found.</em></td></tr>';
+        echo '<tr><td colspan="7"><em>No irregular enrollments found.</em></td></tr>';
     }
     echo '</tbody></table>';
     echo '</div>';
@@ -698,11 +2106,11 @@ if ($table === 'tblenrollment' && $action === 'irregular') {
     echo '<div class="modal" id="createModal"'
         . '><div class="modal-content">'
         . '<div class="modal-header">'
-        . '<span>New ' . h($table) . '</span>'
+        . '<span>Add New ' . h(humanize_table($table)) . '</span>'
         . '<span class="close" id="createModalClose">&times;</span>'
         . '</div>'
         . '<div class="modal-body">'
-        . form_html($table, $columns, $primaryKey, null, true, true, true)
+        . form_html($table, $columns, $primaryKey, null, true, false, true)
         . '</div>'
         . '<div class="modal-footer">'
         . '<button type="button" class="btn secondary" id="createModalCloseBtn">Close</button>'
@@ -713,7 +2121,7 @@ if ($table === 'tblenrollment' && $action === 'irregular') {
     echo '<div class="modal" id="editModal"'
         . '><div class="modal-content">'
         . '<div class="modal-header">'
-        . '<span>Edit ' . h($table) . '</span>'
+        . '<span>Edit ' . h(humanize_table($table)) . '</span>'
         . '<span class="close" id="editModalClose" onclick="closeEditModal()">&times;</span>'
         . '</div>'
         . '<div class="modal-body" id="editModalBody"></div>'
@@ -721,6 +2129,52 @@ if ($table === 'tblenrollment' && $action === 'irregular') {
         . '<button type="button" class="btn secondary" id="editModalCloseBtn" onclick="closeEditModal()">Close</button>'
         . '</div>'
         . '</div></div>';
+
+    // Delete Confirmation Modal
+    echo '<div id="deleteConfirmModal">'
+        . '<div class="modal-content">'
+        . '<div class="modal-header">⚠️ CONFIRM DELETE</div>'
+        . '<div class="modal-body">'
+        . '<p id="deleteMessage">Are you sure you want to delete this record?</p>'
+        . '</div>'
+        . '<div class="modal-footer">'
+        . '<button class="btn-cancel" onclick="closeDeleteModal()">Cancel</button>'
+        . '<button class="btn-confirm" id="confirmDeleteBtn">Delete</button>'
+        . '</div>'
+        . '</div>'
+        . '</div>';
+
+    echo '<script>
+    let deleteUrl = "";
+
+    function showDeleteModal(url, message) {
+        deleteUrl = url;
+        document.getElementById("deleteMessage").textContent = message || "Are you sure you want to delete this record?";
+        document.getElementById("deleteConfirmModal").style.display = "block";
+    }
+
+    function closeDeleteModal() {
+        document.getElementById("deleteConfirmModal").style.display = "none";
+        deleteUrl = "";
+    }
+
+    document.getElementById("confirmDeleteBtn").onclick = function() {
+        if (deleteUrl) {
+            const form = document.createElement("form");
+            form.method = "POST";
+            form.action = deleteUrl;
+            document.body.appendChild(form);
+            form.submit();
+        }
+    };
+
+    window.onclick = function(event) {
+        const modal = document.getElementById("deleteConfirmModal");
+        if (event.target === modal) {
+            closeDeleteModal();
+        }
+    };
+    </script>';
 
     render_footer();
     exit;
@@ -731,9 +2185,16 @@ if ($table === 'tblenrollment' && $action === 'regular') {
     $q = trim((string)($_GET['q'] ?? ''));
     $prog = trim((string)($_GET['program_id'] ?? ''));
     $year = trim((string)($_GET['year_level'] ?? ''));
+    $showDeletedOnly = isset($_GET['show_deleted']) && $_GET['show_deleted'] === '1';
     $pdo = db()->pdo();
     $params = [];
-    $whereParts = ['e.deleted_at IS NULL','sec.deleted_at IS NULL','st.deleted_at IS NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+    
+    // Modify WHERE clause based on show deleted flag
+    if ($showDeletedOnly) {
+        $whereParts = ['e.deleted_at IS NOT NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+    } else {
+        $whereParts = ['e.deleted_at IS NULL','sec.deleted_at IS NULL','st.deleted_at IS NULL','(e.is_irregular = 0 OR e.is_irregular IS NULL)'];
+    }
     if ($q !== '') {
         $whereParts[] = '(st.student_no LIKE ? OR st.first_name LIKE ? OR st.last_name LIKE ?)';
         array_push($params, '%'.$q.'%','%'.$q.'%','%'.$q.'%');
@@ -742,35 +2203,70 @@ if ($table === 'tblenrollment' && $action === 'regular') {
     if ($year !== '') { $whereParts[] = 'st.year_level = ?'; $params[] = $year; }
     $where = ' WHERE ' . implode(' AND ', $whereParts) . ' ';
 
-    $sql = 'SELECT e.student_id, st.student_no, st.first_name, st.last_name, sec.term_id, t.term_code, COUNT(*) AS section_count '
+    $sql = 'SELECT MIN(e.enrollment_id) AS enrollment_id, e.student_id, MIN(e.deleted_at) AS deleted_at, st.student_no, st.first_name, st.last_name, sec.term_id, t.term_code, '
+         . 'p.program_code, st.year_level, COUNT(DISTINCT e.enrollment_id) AS section_count '
          . 'FROM tblenrollment e '
-         . 'JOIN tblsection sec ON e.section_id = sec.section_id '
-         . 'JOIN tblstudent st ON e.student_id = st.student_id '
-         . 'JOIN tblterm t ON sec.term_id = t.term_id '
+         . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+         . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+         . 'LEFT JOIN tblterm t ON sec.term_id = t.term_id '
+         . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
          . $where
-         . ' GROUP BY e.student_id, sec.term_id '
+         . ' GROUP BY e.student_id, sec.term_id, st.student_no, st.first_name, st.last_name, p.program_code, st.year_level, t.term_code '
          . ' ORDER BY st.last_name, st.first_name, t.term_code';
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
     $rows = $stmt->fetchAll();
 
+    // Build export/print URLs for regular enrollments
+    $base = base_url();
+    $exportUrl = $base . '?table=' . urlencode($table) . '&action=export_csv&view=regular&q=' . urlencode($q);
+    $printUrl = $base . '?table=' . urlencode($table) . '&action=print&view=regular&q=' . urlencode($q);
+    $pdfUrl = $base . '?table=' . urlencode($table) . '&action=export_pdf&view=regular&q=' . urlencode($q);
+    if ($showDeletedOnly) {
+        $exportUrl .= '&show_deleted=1';
+        $printUrl .= '&show_deleted=1';
+        $pdfUrl .= '&show_deleted=1';
+    }
+    if ($prog !== '') {
+        $exportUrl .= '&program_id=' . urlencode($prog);
+        $printUrl .= '&program_id=' . urlencode($prog);
+        $pdfUrl .= '&program_id=' . urlencode($prog);
+    }
+    if ($year !== '') {
+        $exportUrl .= '&year_level=' . urlencode($year);
+        $printUrl .= '&year_level=' . urlencode($year);
+        $pdfUrl .= '&year_level=' . urlencode($year);
+    }
+
     render_header('Regular Enrollments');
     echo '<div class="page-header">'
         . '<div class="title">Regular Enrollments</div>'
-        . '<div class="subtitle">Derived from ' . h($table) . '</div>'
         . '</div>';
 
     echo '<div class="toolbar">';
     echo '<form method="get" class="search-form">';
     echo '<input type="hidden" name="table" value="' . h($table) . '">';
     echo '<input type="hidden" name="action" value="regular">';
+    if ($showDeletedOnly) { echo '<input type="hidden" name="show_deleted" value="1">'; }
     if ($prog !== '') { echo '<input type="hidden" name="program_id" value="' . h($prog) . '">'; }
     if ($year !== '') { echo '<input type="hidden" name="year_level" value="' . h($year) . '">'; }
     echo '<input class="input short-input" type="text" name="q" placeholder="Search Student" maxlength="100" value="' . h($q) . '">';
     echo '<button class="btn" type="submit">Search</button>';
-    echo '<div class="button-row">'
-        . '<a class="btn secondary" href="' . h(base_url() . '?table=' . urlencode($table)) . '">Back to All Enrollments</a>'
-        . '</div>';
+    echo '<div class="button-row">';
+    echo '<a class="btn btn-back" href="' . h($base . '?table=' . urlencode($table)) . '">Back to All Enrollments</a>';
+    echo '<a class="btn secondary" href="' . h($exportUrl) . '">Export CSV</a>';
+    echo '<a class="btn secondary" target="_blank" href="' . h($printUrl) . '">Print</a>';
+    echo '<a class="btn secondary" target="_blank" href="' . h($pdfUrl) . '">Export PDF</a>';
+    // Show Deleted Records toggle button
+    $toggleUrl = $base . '?table=' . urlencode($table) . '&action=regular&q=' . urlencode($q);
+    if ($prog !== '') { $toggleUrl .= '&program_id=' . urlencode($prog); }
+    if ($year !== '') { $toggleUrl .= '&year_level=' . urlencode($year); }
+    if ($showDeletedOnly) {
+        echo '<a href="' . h($toggleUrl) . '" class="btn success toggle">Show Active Records</a>';
+    } else {
+        echo '<a href="' . h($toggleUrl . '&show_deleted=1') . '" class="btn danger toggle">Show Deleted Records</a>';
+    }
+    echo '</div>';
     echo '</form>';
     echo '</div>';
 
@@ -778,21 +2274,40 @@ if ($table === 'tblenrollment' && $action === 'regular') {
     echo '<table class="grid"><thead><tr>'
         . '<th>Student No</th>'
         . '<th>Student Name</th>'
+        . '<th>Program</th>'
+        . '<th>Year Level</th>'
         . '<th>Term</th>'
-        . '<th>Sections (count)</th>'
+        . '<th>Actions</th>'
         . '</tr></thead><tbody>';
     if (!empty($rows)) {
         foreach ($rows as $r) {
             $studName = trim((string)($r['last_name'] ?? '') . ', ' . (string)($r['first_name'] ?? ''));
+            $program = (string)($r['program_code'] ?? 'N/A');
+            $yearLevel = (string)($r['year_level'] ?? 'N/A');
+            $enrollId = (string)($r['enrollment_id'] ?? '');
+            $isDeleted = !empty($r['deleted_at']);
             echo '<tr>'
                 . '<td>' . h((string)($r['student_no'] ?? '')) . '</td>'
                 . '<td>' . h($studName) . '</td>'
+                . '<td>' . h($program) . '</td>'
+                . '<td>' . h($yearLevel) . '</td>'
                 . '<td>' . h((string)($r['term_code'] ?? '')) . '</td>'
-                . '<td>' . h((string)($r['section_count'] ?? '')) . '</td>'
+                . '<td>';
+            if ($isDeleted) {
+                // Show restore button for deleted records
+                echo '<form method="post" action="' . h($base . '?table=' . urlencode($table) . '&action=restore&id=' . urlencode($enrollId)) . '" style="display:inline-block">'
+                    . '<button type="submit" class="btn success" onclick="return confirm(\'Restore this enrollment?\');">Restore</button>'
+                    . '</form>';
+            } else {
+                // Show edit and delete buttons for active records
+                echo '<a class="btn-action" href="#" onclick="openEditModal(\'' . h($table) . '\', \'' . h($enrollId) . '\'); return false;">Edit</a> '
+                    . '<a class="btn-action delete" href="#" onclick="showDeleteModal(\'' . h($base . '?table=' . urlencode($table) . '&action=delete&id=' . urlencode($enrollId)) . '\', \'Are you sure you want to delete this enrollment?\'); return false;">Delete</a>';
+            }
+            echo '</td>'
                 . '</tr>';
         }
     } else {
-        echo '<tr><td colspan="4"><em>No regular enrollments found.</em></td></tr>';
+        echo '<tr><td colspan="6"><em>No regular enrollments found.</em></td></tr>';
     }
     echo '</tbody></table>';
     echo '</div>';
@@ -801,11 +2316,11 @@ if ($table === 'tblenrollment' && $action === 'regular') {
     echo '<div class="modal" id="createModal">'
         . '<div class="modal-content">'
         . '<div class="modal-header">'
-        . '<span>New ' . h($table) . '</span>'
+        . '<span>Add New ' . h(humanize_table($table)) . '</span>'
         . '<span class="close" id="createModalClose">&times;</span>'
         . '</div>'
         . '<div class="modal-body">'
-        . form_html($table, $columns, $primaryKey, null, true, true, true)
+        . form_html($table, $columns, $primaryKey, null, true, false, true)
         . '</div>'
         . '<div class="modal-footer">'
         . '<button type="button" class="btn secondary" id="createModalCloseBtn">Close</button>'
@@ -817,7 +2332,7 @@ if ($table === 'tblenrollment' && $action === 'regular') {
     echo '<div class="modal" id="editModal">'
         . '<div class="modal-content">'
         . '<div class="modal-header">'
-        . '<span>Edit ' . h($table) . '</span>'
+        . '<span>Edit ' . h(humanize_table($table)) . '</span>'
         . '<span class="close" id="editModalClose" onclick="closeEditModal()">&times;</span>'
         . '</div>'
         . '<div class="modal-body" id="editModalBody"></div>'
@@ -826,6 +2341,52 @@ if ($table === 'tblenrollment' && $action === 'regular') {
         . '</div>'
         . '</div>'
         . '</div>';
+
+    // Delete Confirmation Modal
+    echo '<div id="deleteConfirmModal">'
+        . '<div class="modal-content">'
+        . '<div class="modal-header">⚠️ CONFIRM DELETE</div>'
+        . '<div class="modal-body">'
+        . '<p id="deleteMessage">Are you sure you want to delete this record?</p>'
+        . '</div>'
+        . '<div class="modal-footer">'
+        . '<button class="btn-cancel" onclick="closeDeleteModal()">Cancel</button>'
+        . '<button class="btn-confirm" id="confirmDeleteBtn">Delete</button>'
+        . '</div>'
+        . '</div>'
+        . '</div>';
+
+    echo '<script>
+    let deleteUrl = "";
+
+    function showDeleteModal(url, message) {
+        deleteUrl = url;
+        document.getElementById("deleteMessage").textContent = message || "Are you sure you want to delete this record?";
+        document.getElementById("deleteConfirmModal").style.display = "block";
+    }
+
+    function closeDeleteModal() {
+        document.getElementById("deleteConfirmModal").style.display = "none";
+        deleteUrl = "";
+    }
+
+    document.getElementById("confirmDeleteBtn").onclick = function() {
+        if (deleteUrl) {
+            const form = document.createElement("form");
+            form.method = "POST";
+            form.action = deleteUrl;
+            document.body.appendChild(form);
+            form.submit();
+        }
+    };
+
+    window.onclick = function(event) {
+        const modal = document.getElementById("deleteConfirmModal");
+        if (event.target === modal) {
+            closeDeleteModal();
+        }
+    };
+    </script>';
 
     render_footer();
     exit;
@@ -834,14 +2395,17 @@ if ($table === 'tblenrollment' && $action === 'regular') {
 // Main dashboard for tblenrollment: counts per program and year, with action buttons
 if ($table === 'tblenrollment' && ($action === '' || $action === 'list')) {
     $pdo = db()->pdo();
-    $sql = 'SELECT st.program_id, p.program_code, p.program_name, st.year_level, COUNT(DISTINCT e.student_id) AS student_count '
+    $sql = 'SELECT st.program_id, p.program_code, p.program_name, st.year_level, '
+         . 'COUNT(DISTINCT e.student_id) AS student_count, '
+         . 'COUNT(DISTINCT CASE WHEN (e.is_irregular = 0 OR e.is_irregular IS NULL) THEN e.student_id END) AS regular_count, '
+         . 'COUNT(DISTINCT CASE WHEN e.is_irregular = 1 THEN e.student_id END) AS irregular_count '
          . 'FROM tblenrollment e '
-         . 'JOIN tblstudent st ON e.student_id = st.student_id '
-         . 'JOIN tblprogram p ON st.program_id = p.program_id '
-         . 'JOIN tblsection sec ON e.section_id = sec.section_id '
-         . 'WHERE e.deleted_at IS NULL AND st.deleted_at IS NULL AND p.deleted_at IS NULL AND sec.deleted_at IS NULL '
+         . 'LEFT JOIN tblstudent st ON e.student_id = st.student_id '
+         . 'LEFT JOIN tblprogram p ON st.program_id = p.program_id '
+         . 'LEFT JOIN tblsection sec ON e.section_id = sec.section_id '
+         . 'WHERE e.deleted_at IS NULL '
          . 'GROUP BY st.program_id, st.year_level '
-         . 'ORDER BY p.program_code, st.year_level';
+         . 'ORDER BY COALESCE(p.program_code, \'\'), st.year_level';
     $rows = $pdo->query($sql)->fetchAll();
 
     render_header('Enrollments Summary');
@@ -850,19 +2414,32 @@ if ($table === 'tblenrollment' && ($action === '' || $action === 'list')) {
         . '<div class="subtitle">Summary by Program and Year</div>'
         . '</div>';
 
+    // Build export URLs for summary
+    $base = base_url();
+    $exportUrl = $base . '?table=tblenrollment&action=export_csv&view=summary';
+    $printUrl = $base . '?table=tblenrollment&action=print&view=summary';
+    $pdfUrl = $base . '?table=tblenrollment&action=export_pdf&view=summary';
+
     // Top toolbar with quick actions
     echo '<div class="toolbar-secondary">';
-    echo '<a href="#" class="create-button" id="openCreateModal">Create New</a>';
+    echo '<a href="#" class="create-button" id="openCreateModal">Add New</a>';
     echo '<a href="' . h(base_url() . '?table=tblenrollment&action=regular') . '" class="btn secondary">View Regular (All)</a>';
     echo '<a href="' . h(base_url() . '?table=tblenrollment&action=irregular') . '" class="btn secondary">View Irregular (All)</a>';
     echo '</div>';
 
     echo '<div class="table-container">';
-    echo '<table class="grid"><thead><tr>'
-        . '<th>Program</th>'
-        . '<th>Year Level</th>'
-        . '<th>Students</th>'
-        . '</tr></thead><tbody>';
+    echo '<table class="summary-table">';
+    echo '<thead>';
+    echo '<tr>';
+    echo '<th>Program</th>';
+    echo '<th>Year Level</th>';
+    echo '<th>Total Students</th>';
+    echo '<th>Regular</th>';
+    echo '<th>Irregular</th>';
+    echo '<th>Actions</th>';
+    echo '</tr>';
+    echo '</thead>';
+    echo '<tbody>';
     if (!empty($rows)) {
         foreach ($rows as $r) {
             $progId = (string)$r['program_id'];
@@ -870,17 +2447,37 @@ if ($table === 'tblenrollment' && ($action === '' || $action === 'list')) {
             if ($progLabel === '') { $progLabel = (string)($r['program_name'] ?? $progId); }
             $year = (string)($r['year_level'] ?? '');
             $count = (string)($r['student_count'] ?? '0');
+            $regularCount = (string)($r['regular_count'] ?? '0');
+            $irregularCount = (string)($r['irregular_count'] ?? '0');
             $base = base_url();
             $regUrl = $base . '?table=tblenrollment&action=regular&program_id=' . urlencode($progId) . '&year_level=' . urlencode($year);
             $irrUrl = $base . '?table=tblenrollment&action=irregular&program_id=' . urlencode($progId) . '&year_level=' . urlencode($year);
-            echo '<tr>'
+            
+            // Build export URLs for this specific program/year
+            $exportCsvUrl = $base . '?table=tblenrollment&action=export_csv&view=summary&program_id=' . urlencode($progId) . '&year_level=' . urlencode($year);
+            $printUrl = $base . '?table=tblenrollment&action=print&view=summary&program_id=' . urlencode($progId) . '&year_level=' . urlencode($year);
+            $pdfUrl = $base . '?table=tblenrollment&action=export_pdf&view=summary&program_id=' . urlencode($progId) . '&year_level=' . urlencode($year);
+            $rowId = 'program-' . $progId . '-year-' . $year;
+            $viewStudentsUrl = $base . '?table=tblenrollment&action=view_students&program_id=' . urlencode($progId) . '&year_level=' . urlencode($year);
+            
+            echo '<tr id="' . $rowId . '" class="summary-row" data-program="' . h($progId) . '" data-year="' . h($year) . '">'
                 . '<td>' . h($progLabel) . '</td>'
                 . '<td>' . h($year) . '</td>'
                 . '<td>' . h($count) . '</td>'
+                . '<td>' . h($regularCount) . '</td>'
+                . '<td>' . h($irregularCount) . '</td>'
+                . '<td class="actions">'
+                . '<div class="action-buttons">'
+                . '<a class="action-btn view-students" href="' . h($viewStudentsUrl) . '"><i class="fas fa-users"></i>View Students</a>'
+                . '<a class="action-btn export-csv" href="' . h($exportCsvUrl) . '"><i class="fas fa-file-csv"></i>CSV</a>'
+                . '<a class="action-btn print" target="_blank" href="' . h($printUrl) . '"><i class="fas fa-print"></i>Print</a>'
+                . '<a class="action-btn export-pdf" target="_blank" href="' . h($pdfUrl) . '"><i class="fas fa-file-pdf"></i>PDF</a>'
+                . '</div>'
+                . '</td>'
                 . '</tr>';
         }
     } else {
-        echo '<tr><td colspan="3"><em>No enrollment data.</em></td></tr>';
+        echo '<tr><td colspan="6"><em>No enrollment data.</em></td></tr>';
     }
     echo '</tbody></table>';
     echo '</div>';
@@ -889,11 +2486,11 @@ if ($table === 'tblenrollment' && ($action === '' || $action === 'list')) {
     echo '<div class="modal" id="createModal">'
         . '<div class="modal-content">'
         . '<div class="modal-header">'
-        . '<span>New ' . h($table) . '</span>'
+        . '<span>Add New ' . h(humanize_table($table)) . '</span>'
         . '<span class="close" id="createModalClose">&times;</span>'
         . '</div>'
         . '<div class="modal-body">'
-        . form_html($table, $columns, $primaryKey, null, true, true, true)
+        . form_html($table, $columns, $primaryKey, null, true, false, true)
         . '</div>'
         . '<div class="modal-footer">'
         . '<button type="button" class="btn secondary" id="createModalCloseBtn">Close</button>'
@@ -905,7 +2502,7 @@ if ($table === 'tblenrollment' && ($action === '' || $action === 'list')) {
     echo '<div class="modal" id="editModal">'
         . '<div class="modal-content">'
         . '<div class="modal-header">'
-        . '<span>Edit ' . h($table) . '</span>'
+        . '<span>Edit ' . h(humanize_table($table)) . '</span>'
         . '<span class="close" id="editModalClose" onclick="closeEditModal()">&times;</span>'
         . '</div>'
         . '<div class="modal-body" id="editModalBody"></div>'
@@ -919,12 +2516,119 @@ if ($table === 'tblenrollment' && ($action === '' || $action === 'list')) {
     exit;
 }
 
+// Derived view: Student masterlist per program/year (similar experience to "View Regular")
+if ($table === 'tblenrollment' && $action === 'view_students') {
+    $programId = (int)($_GET['program_id'] ?? 0);
+    $yearLevel = trim((string)($_GET['year_level'] ?? ''));
+    $search = trim((string)($_GET['q'] ?? ''));
+    
+    if (!$programId || $yearLevel === '') {
+        header('Location: ' . base_url() . '?table=tblenrollment');
+        exit;
+    }
+    
+    $pdo = db()->pdo();
+    
+    // Fetch program details
+    $programStmt = $pdo->prepare('SELECT program_name, program_code FROM tblprogram WHERE program_id = ? AND deleted_at IS NULL');
+    $programStmt->execute([$programId]);
+    $program = $programStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+    $programName = $program['program_name'] ?? 'Unknown Program';
+    $programCode = $program['program_code'] ?? '';
+    
+    $students = fetch_program_year_students($pdo, $programId, $yearLevel, $search);
+    
+    $totalStudents = count($students);
+    $regularCount = 0;
+    $irregularCount = 0;
+    
+    foreach ($students as $student) {
+        if (!empty($student['is_irregular'])) {
+            $irregularCount++;
+        } else {
+            $regularCount++;
+        }
+    }
+    
+    $base = base_url();
+    $backUrl = $base . '?table=tblenrollment';
+    
+    render_header('Student Masterlist');
+    echo '<div class="page-header">'
+        . '<div class="title">Student Masterlist</div>'
+        . '<div class="subtitle">' . h($programName) . ' '
+        . ($programCode ? '(' . h($programCode) . ') ' : '')
+        . '- Year ' . h($yearLevel) . '</div>'
+        . '</div>';
+    
+    echo '<div class="toolbar">';
+    echo '<form method="get" class="search-form">';
+    echo '<input type="hidden" name="table" value="' . h($table) . '">';
+    echo '<input type="hidden" name="action" value="view_students">';
+    echo '<input type="hidden" name="program_id" value="' . h($programId) . '">';
+    echo '<input type="hidden" name="year_level" value="' . h($yearLevel) . '">';
+    echo '<input class="input short-input" type="text" name="q" placeholder="Search student" maxlength="100" value="' . h($search) . '">';
+    echo '<button class="btn" type="submit">Search</button>';
+    echo '<div class="button-row">'
+        . '<a class="btn btn-back" href="' . h($backUrl) . '">Back to Summary</a>'
+        . '</div>';
+    echo '</form>';
+    echo '</div>';
+    
+    echo '<div class="summary-stats masterlist-summary">';
+    echo '<span class="stat">Total: <strong>' . h((string)$totalStudents) . '</strong></span>';
+    echo '<span class="stat">Regular: <strong>' . h((string)$regularCount) . '</strong></span>';
+    echo '<span class="stat">Irregular: <strong>' . h((string)$irregularCount) . '</strong></span>';
+    echo '</div>';
+    
+    echo '<div class="table-container">';
+    echo '<table class="grid masterlist-table"><thead><tr>'
+        . '<th>Student No</th>'
+        . '<th>Student Name</th>'
+        . '<th>Program</th>'
+        . '<th>Year Level</th>'
+        . '<th>Enrollment Type</th>'
+        . '<th>Sections</th>'
+        . '<th>Terms</th>'
+        . '<th>First Enrolled</th>'
+        . '<th>Last Enrolled</th>'
+        . '</tr></thead><tbody>';
+    
+    if (!empty($students)) {
+        foreach ($students as $student) {
+            $fullName = trim(($student['last_name'] ?? '') . ', ' . ($student['first_name'] ?? ''));
+            $statusClass = $student['is_irregular'] ? 'irregular' : 'regular';
+            $statusText = $student['is_irregular'] ? 'Irregular' : 'Regular';
+            $sections = $student['section_codes'] ?? '';
+            $terms = $student['term_codes'] ?? '';
+            $firstEnrolled = $student['first_enrolled_at'] ? date('M d, Y', strtotime($student['first_enrolled_at'])) : 'N/A';
+            $lastEnrolled = $student['last_enrolled_at'] ? date('M d, Y', strtotime($student['last_enrolled_at'])) : 'N/A';
+            
+            echo '<tr>'
+                . '<td>' . h($student['student_no'] ?? '') . '</td>'
+                . '<td>' . h($fullName) . '</td>'
+                . '<td>' . h($student['program_code'] ?? '') . '</td>'
+                . '<td>' . h('Year ' . ($student['year_level'] ?? '')) . '</td>'
+                . '<td><span class="status-badge ' . h($statusClass) . '">' . h($statusText) . '</span></td>'
+                . '<td>' . h($sections !== '' ? $sections : 'N/A') . '</td>'
+                . '<td>' . h($terms !== '' ? $terms : 'N/A') . '</td>'
+                . '<td>' . h($firstEnrolled) . '</td>'
+                . '<td>' . h($lastEnrolled) . '</td>'
+                . '</tr>';
+        }
+    } else {
+        echo '<tr><td colspan="9"><em>No students found for this program and year level.</em></td></tr>';
+    }
+    
+    echo '</tbody></table>';
+    echo '</div>';
+    
+    render_footer();
+    exit;
+}
+
 // Views
 render_header(humanize_table($table) . ' - List');
-echo '<div class="page-header">'
-	. '<div class="title">' . h(humanize_table($table)) . '</div>'
-	. '<div class="subtitle">' . h($table) . '</div>'
-	. '</div>';
 
 // Success alerts
 $success = $_GET['success'] ?? '';
@@ -936,7 +2640,19 @@ if ($success) {
 		'restored' => 'Record restored successfully.'
 	];
 	if (isset($messages[$success])) {
-		echo '<div class="alert success">' . h($messages[$success]) . '</div>';
+		echo '<div class="alert success" id="successAlert">' . h($messages[$success]) . '</div>';
+		echo '<script>
+		setTimeout(function() {
+			const alert = document.getElementById("successAlert");
+			if (alert) {
+				alert.style.transition = "opacity 0.5s ease";
+				alert.style.opacity = "0";
+				setTimeout(function() {
+					alert.style.display = "none";
+				}, 500);
+			}
+		}, 3000);
+		</script>';
 	}
 }
 
@@ -962,22 +2678,35 @@ if ($table === 'tblstudent') {
 
 list($rows, $total) = list_rows($table, $columns, $primaryKey, $pageSize, $offset, $q, $showDeletedOnly, $filters);
 
+// Page header with print metadata
+$printDate = date('F d, Y \a\t h:i:s A');
+echo '<div class="page-header">'
+	. '<img src="pupt_logo.png" alt="PUP Logo" class="print-logo" style="display:none;">'
+	. '<div class="print-university" style="display:none;">POLYTECHNIC UNIVERSITY OF THE PHILIPPINES - TAGUIG CAMPUS</div>'
+	. '<div class="title">' . h(humanize_table($table)) . '</div>'
+	. '<div class="print-meta" style="display:none;">Total Records: ' . $total . '<br>Printed on: ' . $printDate . '</div>'
+	. '</div>';
+
 // Build export/print URLs early so we can place buttons wherever needed in the form
 $exportUrl = base_url() . '?table=' . urlencode($table) . '&action=export_csv&q=' . urlencode($q);
 $printUrl = base_url() . '?table=' . urlencode($table) . '&action=print&q=' . urlencode($q);
+$pdfUrl = base_url() . '?table=' . urlencode($table) . '&action=export_pdf&q=' . urlencode($q);
 if ($showDeletedOnly) {
     $exportUrl .= '&show_deleted=1';
     $printUrl  .= '&show_deleted=1';
+	$pdfUrl    .= '&show_deleted=1';
 }
 // Add filter parameters to export and print URLs when on student table
 if ($table === 'tblstudent') {
     if ($programFilter !== '') {
         $exportUrl .= '&program_filter=' . urlencode($programFilter);
         $printUrl  .= '&program_filter=' . urlencode($programFilter);
+		$pdfUrl    .= '&program_filter=' . urlencode($programFilter);
     }
     if ($yearLevelFilter !== '') {
         $exportUrl .= '&year_level_filter=' . urlencode($yearLevelFilter);
         $printUrl  .= '&year_level_filter=' . urlencode($yearLevelFilter);
+		$pdfUrl    .= '&year_level_filter=' . urlencode($yearLevelFilter);
     }
 }
 
@@ -1015,34 +2744,43 @@ if ($table === 'tblstudent') {
     echo '<input class="input short-input" type="text" name="q" placeholder="Search Student" maxlength="100" value="' . h($q) . '">';
     echo '<button class="btn" type="submit">Search</button>';
 
-    // Button row directly below the filters and search
-    echo '<div class="button-row">'
-        . '<a class="btn secondary" href="' . h($exportUrl) . '">Export CSV</a>'
-        . '<a class="btn secondary" target="_blank" href="' . h($printUrl) . '">Print</a>'
-        . '</div>';
+	// Button row directly below the filters and search
+	echo '<div class="button-row">'
+		. '<a class="btn secondary" href="' . h($exportUrl) . '">Export CSV</a>'
+		. '<a class="btn secondary" target="_blank" href="' . h($printUrl) . '">Print</a>'
+		. '<a class="btn secondary" target="_blank" href="' . h($pdfUrl) . '">Export PDF</a>';
+	// Add toggle button beside export buttons
+	if ($showDeletedOnly) {
+		echo '<a href="' . h(base_url() . '?table=' . urlencode($table) . '&q=' . urlencode($q)) . '" class="btn success toggle">Show Active Records</a>';
+	} else {
+		echo '<a href="' . h(base_url() . '?table=' . urlencode($table) . '&show_deleted=1&q=' . urlencode($q)) . '" class="btn danger toggle">Show Deleted Records</a>';
+	}
+	echo '</div>';
 }
 
 // For non-student tables, keep search input/button in the default position
 if ($table !== 'tblstudent') {
     echo '<input class="input short-input" type="text" name="q" placeholder="Search ' . h(humanize_table($table)) . '" maxlength="100" value="' . h($q) . '">';
     echo '<button class="btn" type="submit">Search</button>';
-    // Add export/print buttons for all other tables as well
-    echo '<div class="button-row">'
-        . '<a class="btn secondary" href="' . h($exportUrl) . '">Export CSV</a>'
-        . '<a class="btn secondary" target="_blank" href="' . h($printUrl) . '">Print</a>'
-        . '</div>';
+	// Add export/print buttons for all other tables as well
+	echo '<div class="button-row">'
+		. '<a class="btn secondary" href="' . h($exportUrl) . '">Export CSV</a>'
+		. '<a class="btn secondary" target="_blank" href="' . h($printUrl) . '">Print</a>'
+		. '<a class="btn secondary" target="_blank" href="' . h($pdfUrl) . '">Export PDF</a>';
+	// Add toggle button beside export buttons
+	if ($showDeletedOnly) {
+		echo '<a href="' . h(base_url() . '?table=' . urlencode($table) . '&q=' . urlencode($q)) . '" class="btn success toggle">Show Active Records</a>';
+	} else {
+		echo '<a href="' . h(base_url() . '?table=' . urlencode($table) . '&show_deleted=1&q=' . urlencode($q)) . '" class="btn danger toggle">Show Deleted Records</a>';
+	}
+	echo '</div>';
 }
 echo '</form>';
 echo '</div>';
 
-// Toggle and Create buttons on one row, left-aligned
+// Create button on separate row
 echo '<div class="toolbar-secondary">';
-if ($showDeletedOnly) {
-    echo '<a href="' . h(base_url() . '?table=' . urlencode($table) . '&q=' . urlencode($q)) . '" class="btn success toggle">Show Active Records</a>';
-} else {
-    echo '<a href="' . h(base_url() . '?table=' . urlencode($table) . '&show_deleted=1&q=' . urlencode($q)) . '" class="btn danger toggle">Show Deleted Records</a>';
-}
-echo '<a href="#" class="create-button" id="openCreateModal">Create New</a>';
+echo '<a href="#" class="create-button" id="openCreateModal">Add New</a>';
 // Extra control to view irregular enrollments when on enrollment table
 if ($table === 'tblenrollment') {
     if ($action === 'irregular') {
@@ -1076,11 +2814,11 @@ if ($pages > 1) {
 echo '<div class="modal" id="createModal">'
     . '<div class="modal-content">'
     . '<div class="modal-header">'
-    . '<span>New ' . h($table) . '</span>'
+    . '<span>Add New ' . h(humanize_table($table)) . '</span>'
     . '<span class="close" id="createModalClose">&times;</span>'
     . '</div>'
     . '<div class="modal-body">'
-    . form_html($table, $columns, $primaryKey, null, true, true, true)
+    . form_html($table, $columns, $primaryKey, null, true, false, true)
     . '</div>'
     . '<div class="modal-footer">'
     . '<button type="button" class="btn secondary" id="createModalCloseBtn">Close</button>'
@@ -1092,7 +2830,7 @@ echo '<div class="modal" id="createModal">'
 echo '<div class="modal" id="editModal">'
     . '<div class="modal-content">'
     . '<div class="modal-header">'
-    . '<span>Edit ' . h($table) . '</span>'
+    . '<span>Edit ' . h(humanize_table($table)) . '</span>'
     . '<span class="close" id="editModalClose" onclick="closeEditModal()">&times;</span>'
     . '</div>'
     . '<div class="modal-body" id="editModalBody"></div>'
@@ -1101,6 +2839,148 @@ echo '<div class="modal" id="editModal">'
     . '</div>'
     . '</div>'
     . '</div>';
+
+// Delete Confirmation Modal
+echo '<div id="deleteConfirmModal">'
+    . '<div class="modal-content">'
+    . '<div class="modal-header">⚠️ CONFIRM DELETE</div>'
+    . '<div class="modal-body">'
+    . '<p id="deleteMessage">Are you sure you want to delete this record?</p>'
+    . '</div>'
+    . '<div class="modal-footer">'
+    . '<button class="btn-cancel" onclick="closeDeleteModal()">Cancel</button>'
+    . '<button class="btn-confirm" id="confirmDeleteBtn">Delete</button>'
+    . '</div>'
+    . '</div>'
+    . '</div>';
+
+echo '<script>
+let deleteUrl = "";
+
+function showDeleteModal(url, message) {
+    deleteUrl = url;
+    document.getElementById("deleteMessage").textContent = message || "Are you sure you want to delete this record?";
+    document.getElementById("deleteConfirmModal").style.display = "block";
+}
+
+function closeDeleteModal() {
+    document.getElementById("deleteConfirmModal").style.display = "none";
+    deleteUrl = "";
+}
+
+document.getElementById("confirmDeleteBtn").onclick = function() {
+    if (deleteUrl) {
+        // Create a form and submit it as POST
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = deleteUrl;
+        document.body.appendChild(form);
+        form.submit();
+    }
+};
+
+// Close modal when clicking outside
+window.onclick = function(event) {
+    const modal = document.getElementById("deleteConfirmModal");
+    if (event.target === modal) {
+        closeDeleteModal();
+    }
+};
+
+// Create modal open/close functionality
+document.addEventListener("DOMContentLoaded", function() {
+    const openCreate = document.getElementById("openCreateModal");
+    const createModal = document.getElementById("createModal");
+    const closeX = document.getElementById("createModalClose");
+    const closeBtn = document.getElementById("createModalCloseBtn");
+    
+    if (openCreate && createModal) {
+        openCreate.addEventListener("click", function(e) {
+            e.preventDefault();
+            createModal.classList.add("show");
+        });
+    }
+    
+    if (closeX) {
+        closeX.addEventListener("click", function() {
+            createModal.classList.remove("show");
+        });
+    }
+    
+    if (closeBtn) {
+        closeBtn.addEventListener("click", function() {
+            createModal.classList.remove("show");
+        });
+    }
+    
+    // Close modal with Escape key
+    window.addEventListener("keydown", function(e) {
+        if (e.key === "Escape" && createModal && createModal.classList.contains("show")) {
+            createModal.classList.remove("show");
+        }
+    });
+    
+    // Close modal when clicking outside
+    if (createModal) {
+        createModal.addEventListener("click", function(event) {
+            if (event.target === createModal) {
+                createModal.classList.remove("show");
+            }
+        });
+    }
+    
+    // Edit modal functionality
+    function openEditModal(table, id) {
+        const editModal = document.getElementById("editModal");
+        const editModalBody = document.getElementById("editModalBody");
+        if (!editModal || !editModalBody) return;
+        
+        editModal.classList.add("show");
+        editModalBody.innerHTML = "<div style=\"text-align:center;padding:20px;\">Loading...</div>";
+        
+        fetch("?table=" + encodeURIComponent(table) + "&action=edit_form&id=" + encodeURIComponent(id))
+            .then(response => response.text())
+            .then(html => {
+                editModalBody.innerHTML = html;
+            })
+            .catch(error => {
+                editModalBody.innerHTML = "<div class=\"alert error\">Error loading form: " + error + "</div>";
+            });
+    }
+    
+    function closeEditModal() {
+        const editModal = document.getElementById("editModal");
+        if (editModal) {
+            editModal.classList.remove("show");
+        }
+    }
+    
+    // Make functions globally available
+    window.openEditModal = openEditModal;
+    window.closeEditModal = closeEditModal;
+    
+    const editModalClose = document.getElementById("editModalClose");
+    const editModalCloseBtn = document.getElementById("editModalCloseBtn");
+    
+    if (editModalClose) {
+        editModalClose.addEventListener("click", closeEditModal);
+    }
+    
+    if (editModalCloseBtn) {
+        editModalCloseBtn.addEventListener("click", closeEditModal);
+    }
+    
+    // Close edit modal when clicking outside
+    const editModal = document.getElementById("editModal");
+    if (editModal) {
+        editModal.addEventListener("click", function(event) {
+            if (event.target === editModal) {
+                closeEditModal();
+            }
+        });
+    }
+});
+</script>';
 
 render_footer();
 
@@ -1119,19 +2999,27 @@ function list_rows(string $table, array $columns, ?string $pk, int $limit, int $
 		$wheres[] = '`deleted_at` IS NULL';
 	}
 	
+	// Build search conditions (OR across all columns)
+	$searchConditions = [];
 	if ($q !== '') {
 		foreach ($columns as $col) {
 			$field = $col['Field'];
 			// Skip deleted_at column from search
-			if ($field === 'deleted_at') {
+			// Skip deleted_at and is_deleted from search
+			if ($field === 'deleted_at' || $field === 'is_deleted') {
 				continue;
 			}
-			$wheres[] = '`' . $field . '` LIKE ?';
+			$searchConditions[] = '`' . $field . '` LIKE ?';
 			$params[] = '%' . $q . '%';
 		}
 	}
 	
-	// Add additional filters
+	// If we have search conditions, wrap them in OR and add to wheres
+	if (!empty($searchConditions)) {
+		$wheres[] = '(' . implode(' OR ', $searchConditions) . ')';
+	}
+	
+	// Add additional filters (AND conditions)
 	if (!empty($filters)) {
 		foreach ($filters as $field => $value) {
 			if ($value !== '' && $value !== null) {
@@ -1158,11 +3046,12 @@ function table_html(string $table, array $columns, array $rows, ?string $pk, boo
 	$base = base_url();
 	$tableClass = $table === 'tblenrollment' ? 'grid enrollment-table' : 'grid';
 	$html = '<table class="' . $tableClass . '"><thead><tr>';
-    foreach ($columns as $c) { 
-        // Skip deleted_at column - don't show it in UI
-        if ($c['Field'] === 'deleted_at') {
-            continue;
-        }
+	$showActions = $withActions && $pk && $table !== 'tblstudent';
+	foreach ($columns as $c) { 
+			// Skip deleted_at and is_deleted columns - don't show them in UI
+			if ($c['Field'] === 'deleted_at' || $c['Field'] === 'is_deleted') {
+			continue;
+		}
         
         
         // Special headers for section and enrollment tables
@@ -1181,10 +3070,12 @@ function table_html(string $table, array $columns, array $rows, ?string $pk, boo
         } elseif (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true) && $c['Field'] === 'course_id') {
             $html .= '<th data-field="' . h($c['Field']) . '">Course</th>';
         } else {
-            $html .= '<th data-field="' . h($c['Field']) . '">' . h($c['Field']) . '</th>';
+            // Format all column names - remove underscores and capitalize
+            $headerText = ucwords(str_replace('_', ' ', $c['Field']));
+            $html .= '<th data-field="' . h($c['Field']) . '">' . h($headerText) . '</th>';
         }
     }
-	if ($withActions) { $html .= '<th>Actions</th>'; }
+	if ($showActions) { $html .= '<th>Actions</th>'; }
 	$html .= '</tr></thead><tbody>';
 	
     // Load lookup data for section/enrollment tables
@@ -1233,14 +3124,26 @@ function table_html(string $table, array $columns, array $rows, ?string $pk, boo
             $enrollSectionCode[$c['section_id']] = (string)($c['section_code'] ?? '');
         }
     }
+    if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true)) {
+        $pdo = db()->pdo();
+        // Load course titles for both course_id and prereq_course_id
+        $stmt = $pdo->query('SELECT course_id, course_code, course_title FROM tblcourse');
+        while ($row = $stmt->fetch()) {
+            $label = trim((string)($row['course_code'] ?? '') . ' - ' . (string)($row['course_title'] ?? ''));
+            if ($label === ' - ') { $label = (string)$row['course_id']; }
+            $cpCourseTitleData[$row['course_id']] = $label;
+            $prereqCourseTitleData[$row['course_id']] = $label;
+        }
+    }
 	
 	foreach ($rows as $r) {
-		$isDeleted = !empty($r['deleted_at']);
+		// Consider a row deleted if either deleted_at is set or legacy is_deleted flag is truthy
+		$isDeleted = !empty($r['deleted_at']) || !empty($r['is_deleted']);
 		$rowClass = $isDeleted ? ' class="deleted"' : '';
 		$html .= '<tr' . $rowClass . '>';
 		foreach ($columns as $c) {
-			// Skip deleted_at column - don't show it in UI
-			if ($c['Field'] === 'deleted_at') {
+			// Skip deleted_at and is_deleted columns - don't show them in UI
+			if ($c['Field'] === 'deleted_at' || $c['Field'] === 'is_deleted') {
 				continue;
 			}
 			
@@ -1273,7 +3176,7 @@ function table_html(string $table, array $columns, array $rows, ?string $pk, boo
                 $html .= '<td data-field="' . h($c['Field']) . '">' . h((string)$val) . '</td>';
             }
 		}
-        if ($withActions && $pk) {
+        if ($showActions) {
             $id = $r[$pk];
             $html .= '<td class="actions">';
             
@@ -1284,17 +3187,16 @@ function table_html(string $table, array $columns, array $rows, ?string $pk, boo
                     . '</form>';
             } else {
                 // Show edit (modal) and delete buttons for active records
-                $html .= '<a class="button" href="#" onclick="openEditModal(\'' . h($table) . '\',' . h((string)$id) . '); return false;">Edit</a>'
-                    . '<form method="post" action="' . h($base . '?table=' . urlencode($table) . '&action=delete&id=' . urlencode((string)$id)) . '" style="display:inline-block">'
-                    . '<button type="submit" class="danger" onclick="return confirm(\'Delete this record?\')">Delete</button>'
-                    . '</form>';
+                $deleteUrl = $base . '?table=' . urlencode($table) . '&action=delete&id=' . urlencode((string)$id);
+                $html .= '<a class="btn-action" href="#" onclick="openEditModal(\'' . h($table) . '\',' . h((string)$id) . '); return false;">Edit</a>'
+                    . '<a class="btn-action delete" href="#" onclick="showDeleteModal(\'' . h($deleteUrl) . '\', \'Are you sure you want to delete this record?\'); return false;">Delete</a>';
             }
             $html .= '</td>';
         }
 		$html .= '</tr>';
 	}
 	if (empty($rows)) {
-		$colspan = count($columns) + ($withActions ? 1 : 0);
+		$colspan = count($columns) + ($showActions ? 1 : 0);
 		$html .= '<tr><td colspan="' . $colspan . '"><em>No records</em></td></tr>';
 	}
 	$html .= '</tbody></table>';
@@ -1318,22 +3220,81 @@ function form_html(string $table, array $columns, ?string $pk, ?array $row, bool
 	$action = $isEdit ? 'update' : 'create';
     $html = '';
     if ($wrap) {
-        $html .= '<details class="form-panel"' . (($isEdit || $forceOpen) ? ' open' : '') . '><summary>' . ($isEdit ? 'Edit' : 'Create new') . ' ' . h($table) . '</summary>';
+        $html .= '<details class="form-panel"' . (($isEdit || $forceOpen) ? ' open' : '') . '><summary>' . ($isEdit ? 'Edit' : 'Create new') . ' ' . h(humanize_table($table)) . '</summary>';
     }
-    $html .= '<form method="post" action="' . h($base . '?table=' . urlencode($table) . '&action=' . $action . ($isEdit && $pk ? '&id=' . urlencode((string)$row[$pk]) : '')) . '">';
+    $html .= '<form method="post" action="' . h($base . '?table=' . urlencode($table) . '&action=' . $action . ($isEdit && $pk && isset($row[$pk]) ? '&id=' . urlencode((string)$row[$pk]) : '')) . '">';
 	$pkIsAuto = is_auto_increment_pk($columns, $pk);
     $fks = db()->getForeignKeys($table);
+    // Check if this is course_prerequisite table
+    $isPrereqTable = (stripos($table, 'course') !== false && stripos($table, 'prerequisite') !== false);
+    
     foreach ($columns as $c) {
 		$field = $c['Field'];
 		$type = strtolower((string)$c['Type']);
-        // Never show primary key field in forms (create or edit)
-        if ($pk && $field === $pk) { continue; }
-        // Never show deleted_at in any form
-        if ($field === 'deleted_at') { continue; }
+        
+	// Never show deleted_at or is_deleted in any form
+	if ($field === 'deleted_at' || $field === 'is_deleted') { continue; }
         // Hide system-managed irregular fields in enrollment forms
         if ($table === 'tblenrollment' && in_array($field, ['is_irregular','irregular_courses'], true)) { continue; }
-        // Current value for edit, or empty for create
+        // Current value for edit, or empty for create THS
         $val = $isEdit ? ($row[$field] ?? '') : '';
+
+        // FIRST: Handle course prerequisite table - must come before primary key check
+        // This table has a composite primary key (course_id, prereq_course_id) so we need both fields
+        if ($isPrereqTable && $field === 'course_id') {
+            // Dropdown for selecting the main course
+            $courseOptions = load_fk_options('tblcourse', 'course_id');
+            $html .= '<div class="form-row">'
+                . '<label>Course <span style="color: #e74c3c;">*</span></label>'
+                . '<select name="' . h($field) . '" required><option value="">-- Select Course --</option>';
+            foreach ($courseOptions as $opt) {
+                $selected = ((string)$val !== '' && (string)$val === (string)$opt['course_id']) ? ' selected' : '';
+                // Display format: "course_code - course_title"
+                $courseCode = $opt['course_code'] ?? '';
+                $courseTitle = $opt['course_title'] ?? '';
+                if ($courseCode && $courseTitle) {
+                    $label = $courseCode . ' - ' . $courseTitle;
+                } elseif ($courseTitle) {
+                    $label = $courseTitle;
+                } elseif ($courseCode) {
+                    $label = $courseCode;
+                } else {
+                    $label = $opt['course_id'];
+                }
+                $html .= '<option value="' . h((string)$opt['course_id']) . '"' . $selected . '>' . h($label) . '</option>';
+            }
+            $html .= '</select></div>';
+            continue;
+        }
+        
+        if ($isPrereqTable && $field === 'prereq_course_id') {
+            // Dropdown for selecting the prerequisite course
+            $courseOptions = load_fk_options('tblcourse', 'course_id');
+            $html .= '<div class="form-row">'
+                . '<label>Prerequisite Course <span style="color: #e74c3c;">*</span></label>'
+                . '<select name="' . h($field) . '" required><option value="">-- Select Prerequisite Course --</option>';
+            foreach ($courseOptions as $opt) {
+                $selected = ((string)$val !== '' && (string)$val === (string)$opt['course_id']) ? ' selected' : '';
+                // Display format: "course_code - course_title"
+                $courseCode = $opt['course_code'] ?? '';
+                $courseTitle = $opt['course_title'] ?? '';
+                if ($courseCode && $courseTitle) {
+                    $label = $courseCode . ' - ' . $courseTitle;
+                } elseif ($courseTitle) {
+                    $label = $courseTitle;
+                } elseif ($courseCode) {
+                    $label = $courseCode;
+                } else {
+                    $label = $opt['course_id'];
+                }
+                $html .= '<option value="' . h((string)$opt['course_id']) . '"' . $selected . '>' . h($label) . '</option>';
+            }
+            $html .= '</select></div>';
+            continue;
+        }
+
+        // Skip primary key fields for other tables (but not for prerequisite table which needs both fields)
+        if (!$isPrereqTable && $pk && $field === $pk) { continue; }
 
         // Special handling for section and enrollment tables
         if ($table === 'tblsection') {
@@ -1342,7 +3303,7 @@ function form_html(string $table, array $columns, ?string $pk, ?array $row, bool
 				$programOptions = load_fk_options('tblprogram', 'program_code');
 				$yearLevels = ['1st Year', '2nd Year', '3rd Year', '4th Year', '5th Year'];
 				$html .= '<div class="form-row">'
-					. '<label>' . h($field) . '</label>'
+					. '<label>' . h(format_field_label($field)) . '</label>'
 					. '<select name="' . h($field) . '"><option value="">-- Select Program & Year --</option>';
 				
 				foreach ($programOptions as $program) {
@@ -1409,11 +3370,28 @@ function form_html(string $table, array $columns, ?string $pk, ?array $row, bool
 				// Dropdown for days Mon-Sat
 				$days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 				$html .= '<div class="form-row">'
-					. '<label>' . h($field) . '</label>'
+					. '<label>' . h(format_field_label($field)) . '</label>'
 					. '<select name="' . h($field) . '"><option value="">-- Select Day --</option>';
 				foreach ($days as $day) {
 					$selected = ((string)$val === $day) ? ' selected' : '';
 					$html .= '<option value="' . h($day) . '"' . $selected . '>' . h($day) . '</option>';
+				}
+				$html .= '</select></div>';
+				continue;
+			}
+		}
+
+		// Student table specific fields
+		if ($table === 'tblstudent') {
+			if ($field === 'gender') {
+				// Gender dropdown with Male and Female options
+				$genders = ['Male', 'Female'];
+				$html .= '<div class="form-row">'
+					. '<label>Gender</label>'
+					. '<select name="' . h($field) . '"><option value="">-- Select Gender --</option>';
+				foreach ($genders as $gender) {
+					$selected = ((string)$val === $gender) ? ' selected' : '';
+					$html .= '<option value="' . h($gender) . '"' . $selected . '>' . h($gender) . '</option>';
 				}
 				$html .= '</select></div>';
 				continue;
@@ -1456,6 +3434,17 @@ function form_html(string $table, array $columns, ?string $pk, ?array $row, bool
 				$sectionOptions = load_fk_options('tblsection', 'section_id');
 				$courseOptions = load_fk_options('tblcourse', 'course_id');
 
+				// Group sections by section_code to avoid duplicates
+				$uniqueSections = [];
+				$seenCodes = [];
+				foreach ($sectionOptions as $opt) {
+					$code = $opt['section_code'] ?? $opt['section_id'];
+					if (!in_array($code, $seenCodes, true)) {
+						$seenCodes[] = $code;
+						$uniqueSections[] = $opt;
+					}
+				}
+
 				// Compute initial visibility based on current selection
 				$regStyle = ($enType === 'Irregular') ? ' style="display:none"' : '';
 				$irrStyle = ($enType === 'Irregular') ? '' : ' style="display:none"';
@@ -1464,7 +3453,7 @@ function form_html(string $table, array $columns, ?string $pk, ?array $row, bool
 				$html .= '<div class="form-row" id="regular_section_row"' . $regStyle . '>'
 					. '<label>Section</label>'
 					. '<select name="' . h($field) . '" id="section_id_single"><option value="">-- Select Section --</option>';
-				foreach ($sectionOptions as $opt) {
+				foreach ($uniqueSections as $opt) {
 					$selected = ((string)$val !== '' && (string)$val === (string)$opt['section_id']) ? ' selected' : '';
 					$label = $opt['section_code'] ?? $opt['section_id'];
 					$html .= '<option value="' . h((string)$opt['section_id']) . '"' . $selected . '>' . h($label) . '</option>';
@@ -1531,28 +3520,14 @@ function form_html(string $table, array $columns, ?string $pk, ?array $row, bool
 			}
 		}
 
-        if (in_array(strtolower($table), ['tblcourse_prerequisite','tblcourseprerequisite'], true)) {
-            if ($field === 'prereq_course_id' || $field === 'course_id') {
-                $courseOptions = load_fk_options('tblcourse', 'course_id');
-                $labelText = ($field === 'prereq_course_id') ? 'Prerequisite' : 'Course';
-                $html .= '<div class="form-row">'
-                    . '<label>' . h($labelText) . '</label>'
-                    . '<select name="' . h($field) . '"><option value="">-- Select Course --</option>';
-                foreach ($courseOptions as $opt) {
-                    $selected = ((string)$val !== '' && (string)$val === (string)$opt['course_id']) ? ' selected' : '';
-                    $label = $opt['course_title'] ?? $opt['course_code'] ?? $opt['course_id'];
-                    $html .= '<option value="' . h((string)$opt['course_id']) . '"' . $selected . '>' . h($label) . '</option>';
-                }
-                $html .= '</select></div>';
-                continue;
-            }
-        }
-
-		if (isset($fks[$field])) {
+		// Skip generic FK handler for course_prerequisite table fields (already handled at top of loop)
+		if ($isPrereqTable && ($field === 'course_id' || $field === 'prereq_course_id')) {
+			// Already handled above, skip
+		} elseif (isset($fks[$field])) {
 			list($refTable, $refCol) = $fks[$field];
 			$options = load_fk_options($refTable, $refCol);
 			$html .= '<div class="form-row">'
-				. '<label>' . h($field) . '</label>'
+				. '<label>' . h(format_field_label($field)) . '</label>'
 				. '<select name="' . h($field) . '"><option value="">-- Select --</option>';
 			foreach ($options as $opt) {
 				$selected = ((string)$val !== '' && (string)$val === (string)$opt[$refCol]) ? ' selected' : '';
@@ -1567,8 +3542,15 @@ function form_html(string $table, array $columns, ?string $pk, ?array $row, bool
 			if (preg_match('/date/i', $type) && !preg_match('/time/i', $type)) { $inputType = 'date'; }
 			if (preg_match('/time/i', $type) && !preg_match('/date/i', $type)) { $inputType = 'time'; }
 			if (preg_match('/varchar\((\d+)\)/i', $type, $m)) { $maxlength = (int)$m[1]; } else { $maxlength = null; }
+			
+			// Add optional indicator for middle_initial field
+			$labelText = h(format_field_label($field));
+			if ($field === 'middle_initial') {
+				$labelText .= ' <span style="color: #7f8c8d; font-size: 11px; font-weight: normal;">(Optional)</span>';
+			}
+			
 			$html .= '<div class="form-row">'
-				. '<label>' . h($field) . '</label>'
+				. '<label>' . $labelText . '</label>'
 				. '<input name="' . h($field) . '" type="' . h($inputType) . '" value="' . h((string)$val) . '"' . ($maxlength ? ' maxlength="' . $maxlength . '"' : '') . '>'
 				. '</div>';
 		}
@@ -1592,7 +3574,8 @@ function create_row(string $table, array $columns, ?string $pk, array $data): vo
 		$field = $c['Field'];
 		// Skip primary key (if auto-increment) and deleted_at field (should always be NULL for new records)
 		if ($pk && $field === $pk && $pkIsAuto) { continue; }
-		if ($field === 'deleted_at') { continue; }
+		// Don't include system-managed soft-delete columns in inserts
+		if ($field === 'deleted_at' || $field === 'is_deleted') { continue; }
 		$fields[] = '`' . $field . '`';
 		$placeholders[] = '?';
 		$val = $data[$field] ?? null;
@@ -1625,8 +3608,8 @@ function update_row(string $table, array $columns, ?string $pk, $id, array $data
 	$params = [];
 	foreach ($columns as $c) {
 		$field = $c['Field'];
-		// Skip primary key and deleted_at field (soft delete should only be managed by delete/restore functions)
-		if ($field === $pk || $field === 'deleted_at') continue;
+		// Skip primary key and soft-delete columns (managed by delete/restore functions)
+		if ($field === $pk || $field === 'deleted_at' || $field === 'is_deleted') continue;
 		$sets[] = '`' . $field . '` = ?';
 		$params[] = $data[$field] ?? null;
 	}
@@ -1640,15 +3623,31 @@ function delete_row(string $table, ?string $pk, $id): ?string {
     if (!$pk) return null;
     $pdo = db()->pdo();
     try {
-        // Soft delete: set deleted_at timestamp instead of actually deleting
-        $sql = 'UPDATE `' . $table . '` SET `deleted_at` = NOW() WHERE `' . $pk . '` = ? AND `deleted_at` IS NULL';
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute([$id]);
-        
-        if ($stmt->rowCount() === 0) {
-            return 'Record not found or already deleted.';
-        }
-        return null;
+		// Soft delete: set deleted_at timestamp instead of actually deleting
+		// If the legacy `is_deleted` column exists, update it as well for compatibility
+		$hasIsDeleted = false;
+		try {
+			$cols = db()->getColumns($table);
+			foreach ($cols as $c) {
+				if (isset($c['Field']) && $c['Field'] === 'is_deleted') { $hasIsDeleted = true; break; }
+			}
+		} catch (Throwable $ex) {
+			// If getColumns fails for any reason, continue with deleted_at only
+			$hasIsDeleted = false;
+		}
+
+		if ($hasIsDeleted) {
+			$sql = 'UPDATE `' . $table . '` SET `deleted_at` = NOW(), `is_deleted` = 1 WHERE `' . $pk . '` = ? AND `deleted_at` IS NULL';
+		} else {
+			$sql = 'UPDATE `' . $table . '` SET `deleted_at` = NOW() WHERE `' . $pk . '` = ? AND `deleted_at` IS NULL';
+		}
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute([$id]);
+
+		if ($stmt->rowCount() === 0) {
+			return 'Record not found or already deleted.';
+		}
+		return null;
     } catch (PDOException $e) {
         return 'Delete failed: ' . $e->getMessage();
     }
@@ -1658,15 +3657,29 @@ function restore_row(string $table, ?string $pk, $id): ?string {
     if (!$pk) return null;
     $pdo = db()->pdo();
     try {
-        // Restore: set deleted_at to NULL
-        $sql = 'UPDATE `' . $table . '` SET `deleted_at` = NULL WHERE `' . $pk . '` = ? AND `deleted_at` IS NOT NULL';
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute([$id]);
-        
-        if ($stmt->rowCount() === 0) {
-            return 'Record not found or not deleted.';
-        }
-        return null;
+		// Restore: set deleted_at to NULL (and clear is_deleted if present)
+		$hasIsDeleted = false;
+		try {
+			$cols = db()->getColumns($table);
+			foreach ($cols as $c) {
+				if (isset($c['Field']) && $c['Field'] === 'is_deleted') { $hasIsDeleted = true; break; }
+			}
+		} catch (Throwable $ex) {
+			$hasIsDeleted = false;
+		}
+
+		if ($hasIsDeleted) {
+			$sql = 'UPDATE `' . $table . '` SET `deleted_at` = NULL, `is_deleted` = 0 WHERE `' . $pk . '` = ? AND `deleted_at` IS NOT NULL';
+		} else {
+			$sql = 'UPDATE `' . $table . '` SET `deleted_at` = NULL WHERE `' . $pk . '` = ? AND `deleted_at` IS NOT NULL';
+		}
+		$stmt = $pdo->prepare($sql);
+		$stmt->execute([$id]);
+
+		if ($stmt->rowCount() === 0) {
+			return 'Record not found or not deleted.';
+		}
+		return null;
     } catch (PDOException $e) {
         return 'Restore failed: ' . $e->getMessage();
     }
@@ -1696,6 +3709,10 @@ function validate_required_fields(array $columns, ?string $pk, array $data): arr
 		$nullAllowed = strtolower((string)$c['Null']) === 'yes';
 		// Skip PK: either auto-increment or we will auto-generate a next value
 		if ($pk && $field === $pk) { continue; }
+		// Skip middle_initial - make it optional for student table
+		if ($field === 'middle_initial') { continue; }
+		// Skip system-managed soft-delete columns
+		if ($field === 'deleted_at' || $field === 'is_deleted') { continue; }
 		// consider NOT NULL fields without default as required
 		$hasDefault = ($c['Default'] !== null);
 		if (!$nullAllowed && !$hasDefault) {
@@ -1748,4 +3765,207 @@ function derive_label(array $row): string {
 	return (string)($row[array_key_first($row)] ?? '');
 }
 
+function format_field_label(string $field): string {
+	// Remove underscores and capitalize each word
+	return ucwords(str_replace('_', ' ', $field));
+}
 
+// Debug endpoint to test if the handler is being hit
+if ($action === 'test_endpoint') {
+    // Clear any previous output
+    if (ob_get_level()) ob_end_clean();
+    
+    // Set headers
+    header('Content-Type: application/json');
+    header('Cache-Control: no-cache, must-revalidate');
+    
+    // Send test response
+    echo json_encode([
+        'status' => 'success', 
+        'message' => 'Test endpoint is working',
+        'timestamp' => date('Y-m-d H:i:s')
+    ]);
+    exit;
+}
+
+// Test database connection endpoint
+if ($action === 'test_db') {
+    // Clear any previous output
+    if (ob_get_level()) ob_end_clean();
+    
+    // Set headers
+    header('Content-Type: application/json');
+    header('Cache-Control: no-cache, must-revalidate');
+    
+    try {
+        require_once __DIR__ . '/db.php';
+        require_once __DIR__ . '/config.php';
+        
+        $config = config();
+        $db = new Database($config['db']);
+        $pdo = $db->pdo();
+        
+        // Test query
+        $stmt = $pdo->query('SELECT 1 as test');
+        $result = $stmt->fetch(PDO::FETCH_ASSOC);
+        
+        echo json_encode([
+            'status' => 'success',
+            'database' => 'Connection successful',
+            'test_query' => $result
+        ]);
+    } catch (Exception $e) {
+        http_response_code(500);
+        echo json_encode([
+            'status' => 'error',
+            'message' => 'Database connection failed',
+            'error' => $e->getMessage()
+        ]);
+    }
+    exit;
+}
+
+// Handle get_students_by_program action
+if ($table === 'tblstudent' && $action === 'get_students_by_program' && isset($_GET['program_id']) && isset($_GET['year_level'])) {
+    // Clear all output buffers and turn off output buffering
+    while (ob_get_level()) ob_end_clean();
+    
+    // Set error reporting
+    error_reporting(E_ALL);
+    ini_set('display_errors', 0);
+    
+    // Force JSON response headers
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-cache, no-store, must-revalidate');
+    header('Pragma: no-cache');
+    header('X-Content-Type-Options: nosniff');
+    
+    // Function to send JSON response and exit
+    $sendJsonResponse = function($data, $statusCode = 200) {
+        http_response_code($statusCode);
+        echo json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        exit;
+    };
+    
+    // Set default response
+    $response = [
+        'success' => false,
+        'message' => 'An error occurred',
+        'students' => [],
+        'count' => 0,
+        'program_id' => $_GET['program_id'] ?? null,
+        'year_level' => $_GET['year_level'] ?? null
+    ];
+    
+    try {
+        // Get the program ID and year level from the request
+        $programId = (int)$_GET['program_id'];
+        $yearLevel = (int)$_GET['year_level'];
+        
+        // Include required files
+        require_once __DIR__ . '/db.php';
+        require_once __DIR__ . '/config.php';
+        
+        // Create database connection
+        $config = config();
+        $db = new Database($config['db']);
+        $pdo = $db->pdo();
+    
+        // Query to get students with all required fields
+        $sql = "SELECT 
+                    s.student_id,
+                    s.student_no,
+                    s.first_name,
+                    s.middle_initial,
+                    s.last_name,
+                    s.year_level,
+                    s.email,
+                    s.gender,
+                    s.birthdate,
+                    p.program_code,
+                    p.program_id,
+                    GROUP_CONCAT(DISTINCT sec.section_code) as section_codes
+                FROM tblstudent s
+                LEFT JOIN tblprogram p ON s.program_id = p.program_id
+                LEFT JOIN tblenrollment e ON s.student_id = e.student_id
+                LEFT JOIN tblsection sec ON e.section_id = sec.section_id
+                WHERE s.program_id = :program_id 
+                AND s.year_level = :year_level
+                AND s.deleted_at IS NULL
+                GROUP BY s.student_id
+                LIMIT 10"; // Limit to 10 students for testing
+        
+        // Prepare and execute the query with error handling
+        $stmt = $pdo->prepare($sql);
+        $success = $stmt->execute([
+            ':program_id' => $programId,
+            ':year_level' => $yearLevel
+        ]);
+        
+        // Debug: Log the query and parameters
+        error_log("SQL Query: " . $sql);
+        error_log("Parameters: program_id=$programId, year_level=$yearLevel");
+        
+        if (!$success) {
+            $error = $stmt->errorInfo();
+            error_log("SQL Error: " . print_r($error, true));
+            throw new Exception("Database error: " . ($error[2] ?? 'Unknown error'));
+        }
+        
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        error_log("Number of rows found: " . count($rows));
+        
+        $students = [];
+        
+        // Format the students array to match frontend expectations
+        foreach ($rows as $row) {
+            $students[] = [
+                'student_id' => $row['student_id'],
+                'student_no' => $row['student_no'],
+                'first_name' => $row['first_name'],
+                'middle_initial' => $row['middle_initial'] ?? '',
+                'last_name' => $row['last_name'],
+                'email' => $row['email'] ?? '',
+                'gender' => $row['gender'] ?? '',
+                'birthdate' => $row['birthdate'] ?? null,
+                'program_id' => $row['program_id'] ?? null,
+                'program_code' => $row['program_code'] ?? '',
+                'year_level' => $row['year_level'],
+                'section_code' => !empty($row['section_codes']) ? explode(',', $row['section_codes'])[0] : null,
+                'is_irregular' => false // Default to false since the column doesn't exist
+            ];
+        }
+        
+        // Prepare success response
+        $response = [
+            'success' => true,
+            'students' => $students,
+            'count' => count($students),
+            'message' => 'Students retrieved successfully',
+            'program_id' => $programId,
+            'year_level' => $yearLevel
+        ];
+        
+        // Send the response
+        $sendJsonResponse($response);
+    } catch (Exception $e) {
+        // Log the error
+        error_log('Error in get_students_by_program: ' . $e->getMessage());
+        error_log('Stack trace: ' . $e->getTraceAsString());
+        
+        // Prepare error response
+        $response = [
+            'success' => false,
+            'error' => $e->getMessage(),
+            'message' => 'Failed to retrieve students',
+            'students' => [],
+            'count' => 0,
+            'program_id' => $programId ?? null,
+            'year_level' => $yearLevel ?? null
+        ];
+        
+        // Send the error response
+        $sendJsonResponse($response, 500);
+    }
+    exit;
+}

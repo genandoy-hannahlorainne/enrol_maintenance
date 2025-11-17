@@ -50,7 +50,21 @@ function is_date_column(string $type): bool {
 
 function humanize_table(string $table): string {
 	// Strip common prefixes like tbl, tb, t_
-	$name = preg_replace('/^(tbl|tb|t)_?/i', '', $table);
+	// First try to remove 'tbl' prefix
+	if (stripos($table, 'tbl') === 0) {
+		$name = substr($table, 3);
+	} 
+	// Then try 'tb' prefix
+	elseif (stripos($table, 'tb') === 0) {
+		$name = substr($table, 2);
+	}
+	// Then try 't_' prefix
+	elseif (stripos($table, 't_') === 0) {
+		$name = substr($table, 2);
+	}
+	else {
+		$name = $table;
+	}
 	// Replace underscores with spaces and title case
 	$name = str_replace('_', ' ', $name);
 	$name = ucwords($name);

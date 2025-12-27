@@ -204,7 +204,18 @@ abstract class BaseController {
 
     protected function loadFkOptions($refTable, $refCol) {
         $pdo = $this->database->pdo();
-        $stmt = $pdo->query('SELECT * FROM `' . str_replace('`','',$refTable) . '` ORDER BY `' . str_replace('`','',$refCol) . '` ASC LIMIT 1000');
+        
+        // Check if the reference table has a deleted_at column
+        $hasDeletedAt = false;
+        try {
+            $stmt = $pdo->query("SHOW COLUMNS FROM `" . str_replace('`', '', $refTable) . "` LIKE 'deleted_at'");
+            $hasDeletedAt = $stmt->fetch() !== false;
+        } catch (Exception $e) {
+            // Table might not exist or no access, continue without filter
+        }
+        
+        $whereClause = $hasDeletedAt ? 'WHERE deleted_at IS NULL' : '';
+        $stmt = $pdo->query('SELECT * FROM `' . str_replace('`','',$refTable) . '` ' . $whereClause . ' ORDER BY `' . str_replace('`','',$refCol) . '` ASC LIMIT 1000');
         return $stmt->fetchAll();
     }
 

@@ -25,9 +25,25 @@ $action = $isEdit ? 'update' : 'create';
             
             // Skip system fields and auto-managed fields
             $skipFields = ['deleted_at', 'is_deleted', 'created_at', 'updated_at', 'last_login', 
-                          'login_attempts', 'locked_until', 'password_reset_token', 'password_reset_expires',
-                          'student_id', 'instructor_id'];
-            if (in_array($field, $skipFields) || ($primaryKey && $field === $primaryKey && $isEdit)) {
+                          'login_attempts', 'locked_until', 'password_reset_token', 'password_reset_expires'];
+            
+            // For enrollment table, allow student_id and section_id to be set during creation, but skip enrollment_id (auto-increment)
+            if ($table === 'tblenrollment') {
+                $skipFields[] = 'enrollment_id';
+            } elseif ($table === 'tblsection') {
+                // Allow instructor_id for sections, skip section_id (auto-increment)
+                $skipFields[] = 'section_id';
+            } else {
+                $skipFields[] = 'student_id';
+                $skipFields[] = 'instructor_id';
+                $skipFields[] = 'section_id';
+            }
+            
+            if (in_array($field, $skipFields)) {
+                continue;
+            }
+            
+            if ($primaryKey && $field === $primaryKey && $isEdit) {
                 continue;
             }
             
@@ -38,6 +54,27 @@ $action = $isEdit ? 'update' : 'create';
             
             $value = $isEdit ? ($row[$field] ?? '') : '';
             $required = (strtolower($column['Null']) === 'no' && $column['Default'] === null) ? 'required' : '';
+            
+            // Pre-process value based on column type
+            $type = strtolower((string)$column['Type']);
+            if ($value) {
+                // For time fields, ensure value is in HH:MM format
+                if (preg_match('/time/i', $type) && !preg_match('/date/i', $type)) {
+                    if ($value !== '00:00:00') {
+                        $value = substr($value, 0, 5); // Extract HH:MM from HH:MM:SS
+                    } else {
+                        $value = '';
+                    }
+                }
+                // For datetime fields, convert to datetime-local format
+                elseif (preg_match('/datetime|timestamp/i', $type)) {
+                    if ($value !== '0000-00-00 00:00:00') {
+                        $value = date('Y-m-d\TH:i', strtotime($value));
+                    } else {
+                        $value = '';
+                    }
+                }
+            }
             ?>
             
             <div class="form-row">
@@ -63,6 +100,51 @@ $action = $isEdit ? 'update' : 'create';
                             ?>
                             <option value="<?php echo h((string)$option[$refCol]); ?>" <?php echo $selected; ?>>
                                 <?php echo h($label); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                    
+                <?php elseif ($field === 'day_pattern'): ?>
+                    <!-- Day Pattern Dropdown -->
+                    <select name="<?php echo h($field); ?>" id="<?php echo h($field); ?>" <?php echo $required; ?>>
+                        <option value="">-- Select Day --</option>
+                        <option value="Monday" <?php echo $value === 'Monday' ? 'selected' : ''; ?>>Monday</option>
+                        <option value="Tuesday" <?php echo $value === 'Tuesday' ? 'selected' : ''; ?>>Tuesday</option>
+                        <option value="Wednesday" <?php echo $value === 'Wednesday' ? 'selected' : ''; ?>>Wednesday</option>
+                        <option value="Thursday" <?php echo $value === 'Thursday' ? 'selected' : ''; ?>>Thursday</option>
+                        <option value="Friday" <?php echo $value === 'Friday' ? 'selected' : ''; ?>>Friday</option>
+                        <option value="Saturday" <?php echo $value === 'Saturday' ? 'selected' : ''; ?>>Saturday</option>
+                        <option value="Sunday" <?php echo $value === 'Sunday' ? 'selected' : ''; ?>>Sunday</option>
+                    </select>
+                    
+                <?php elseif ($field === 'is_irregular'): ?>
+                    <!-- Is Irregular Yes/No Dropdown -->
+                    <select name="<?php echo h($field); ?>" id="<?php echo h($field); ?>" <?php echo $required; ?>>
+                        <option value="">-- Select --</option>
+                        <option value="0" <?php echo ((string)$value === '0' || $value === '') ? 'selected' : ''; ?>>No</option>
+                        <option value="1" <?php echo (string)$value === '1' ? 'selected' : ''; ?>>Yes</option>
+                    </select>
+                    
+                <?php elseif ($field === 'irregular_courses'): ?>
+                    <!-- Irregular Courses Dropdown -->
+                    <?php
+                    $courseOptions = [];
+                    try {
+                        $pdo = db()->pdo();
+                        $stmt = $pdo->query('SELECT course_id, course_code, course_title FROM tblcourse WHERE deleted_at IS NULL ORDER BY course_code');
+                        $courseOptions = $stmt->fetchAll();
+                    } catch (Exception $e) {
+                        // If query fails, continue without options
+                    }
+                    ?>
+                    <select name="<?php echo h($field); ?>" id="<?php echo h($field); ?>" <?php echo $required; ?>>
+                        <option value="">-- Select Course --</option>
+                        <?php foreach ($courseOptions as $course): ?>
+                            <?php
+                            $selected = ((string)$value !== '' && (string)$value === (string)$course['course_id']) ? 'selected' : '';
+                            ?>
+                            <option value="<?php echo h((string)$course['course_id']); ?>" <?php echo $selected; ?>>
+                                <?php echo h($course['course_code'] . ' - ' . $course['course_title']); ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
@@ -103,11 +185,6 @@ $action = $isEdit ? 'update' : 'create';
                         $inputType = 'time';
                     } elseif (preg_match('/datetime|timestamp/i', $type)) {
                         $inputType = 'datetime-local';
-                        if ($value && $value !== '0000-00-00 00:00:00') {
-                            $value = date('Y-m-d\TH:i', strtotime($value));
-                        } else {
-                            $value = '';
-                        }
                     }
                     
                     if (preg_match('/varchar\((\d+)\)/i', $type, $matches)) {
@@ -147,7 +224,98 @@ $action = $isEdit ? 'update' : 'create';
     </form>
 </div>
 
-<?php
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const form = document.querySelector('.data-form');
+    if (form) {
+        form.addEventListener('submit', function(e) {
+            e.preventDefault();
+            
+            const formData = new FormData(form);
+            const action = form.action;
+            
+            // Show loading state
+            const submitBtn = form.querySelector('button[type="submit"]');
+            const originalText = submitBtn.innerHTML;
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<span class="spinner"></span> Processing...';
+            
+            fetch(action, {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .catch(() => {
+                // If not JSON, it means the page redirected - just reload
+                window.location.reload();
+            })
+            .then(data => {
+                if (data && data.success) {
+                    // Show success modal
+                    showSuccessModal(data.message || 'Operation completed successfully');
+                } else if (data && !data.success) {
+                    // Show error modal
+                    showErrorModal(data.message || 'An error occurred');
+                    submitBtn.disabled = false;
+                    submitBtn.innerHTML = originalText;
+                }
+            })
+            .catch(error => {
+                console.error('Error:', error);
+                showErrorModal('An error occurred. Please try again.');
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = originalText;
+            });
+        });
+    }
+});
+
+function showSuccessModal(message) {
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.style.display = 'flex';
+    modal.innerHTML = `
+        <div class="modal-popup modal-success">
+            <div class="modal-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="icon">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+            </div>
+            <h3 class="modal-title">Success!</h3>
+            <p class="modal-message">${message}</p>
+            <button class="btn primary" onclick="this.closest('.modal-overlay').remove(); window.location.reload();">OK</button>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    
+    // Auto-close after 3 seconds
+    setTimeout(() => {
+        if (modal.parentNode) {
+            modal.remove();
+            window.location.reload();
+        }
+    }, 3000);
+}
+
+function showErrorModal(message) {
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.style.display = 'flex';
+    modal.innerHTML = `
+        <div class="modal-popup modal-error">
+            <div class="modal-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="icon">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c.866 1.5 2.926 2.875 5.303 2.875s4.437-1.375 5.303-2.875M21 20.75H3" />
+                </svg>
+            </div>
+            <h3 class="modal-title">Error</h3>
+            <p class="modal-message">${message}</p>
+            <button class="btn danger" onclick="this.closest('.modal-overlay').remove();">OK</button>
+        </div>
+    `;
+    document.body.appendChild(modal);
+}
+</script><?php
 /**
  * Load foreign key options
  */

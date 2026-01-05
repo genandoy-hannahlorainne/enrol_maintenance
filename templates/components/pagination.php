@@ -2,6 +2,28 @@
 $currentPage = Template::get('currentPage', 1);
 $totalPages = Template::get('totalPages', 1);
 $baseUrl = Template::get('baseUrl', '');
+$table = Template::get('table', '');
+$searchQuery = Template::get('searchQuery', '');
+$showDeleted = Template::get('showDeleted', false);
+$programFilter = Template::get('programFilter', '');
+$yearFilter = Template::get('yearFilter', '');
+
+// Rebuild baseUrl if it's missing the table parameter
+if (!empty($table) && strpos($baseUrl, 'table=') === false) {
+    $baseUrl = baseUrl() . '?table=' . urlencode($table);
+    if ($searchQuery) {
+        $baseUrl .= '&q=' . urlencode($searchQuery);
+    }
+    if ($showDeleted) {
+        $baseUrl .= '&show_deleted=1';
+    }
+    if ($programFilter) {
+        $baseUrl .= '&program_filter=' . urlencode($programFilter);
+    }
+    if ($yearFilter) {
+        $baseUrl .= '&year_filter=' . urlencode($yearFilter);
+    }
+}
 
 // Determine the correct separator (? or &) based on baseUrl
 $separator = (strpos($baseUrl, '?') !== false) ? '&' : '?';

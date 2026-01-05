@@ -18,11 +18,17 @@ class Database {
             PDO::ATTR_EMULATE_PREPARES => false,
         ];
         
-        $this->pdo = new PDO($dsn, $config['username'], $config['password'], $options);
-        
-        // Set proper collation
-        if (!empty($config['collation'])) {
-            $this->pdo->exec('SET NAMES ' . $config['charset'] . ' COLLATE ' . $config['collation']);
+        try {
+            $this->pdo = new PDO($dsn, $config['username'], $config['password'], $options);
+            
+            // Set proper collation
+            if (!empty($config['collation'])) {
+                $this->pdo->exec('SET NAMES ' . $config['charset'] . ' COLLATE ' . $config['collation']);
+            }
+        } catch (PDOException $e) {
+            // Log the error
+            error_log('Database connection failed: ' . $e->getMessage());
+            throw new PDOException('Unable to connect to database. Please check your database configuration and ensure MySQL is running.', 0, $e);
         }
     }
 

@@ -97,6 +97,8 @@ if ($table && $action) {
 // Render appropriate page
 if ($table === '') {
     renderDashboard($tables);
+} elseif ($table === 'tblstudent') {
+    renderStudentsView($table, $columns, $primaryKey, $allColumns);
 } else {
     renderTableView($table, $columns, $primaryKey, $allColumns);
 }
@@ -326,6 +328,14 @@ function handleCreate(string $table, array $columns, ?string $primaryKey): void 
                 $value = null;
             }
             
+            // For time fields, ensure proper format (HH:MM:SS)
+            if ($value && preg_match('/time/i', $type) && !preg_match('/date/i', $type)) {
+                // If it's in HH:MM format, convert to HH:MM:SS
+                if (preg_match('/^\d{2}:\d{2}$/', $value)) {
+                    $value = $value . ':00';
+                }
+            }
+            
             $params[] = $value;
         }
         
@@ -336,9 +346,11 @@ function handleCreate(string $table, array $columns, ?string $primaryKey): void 
         if (isAjax()) {
             jsonResponse(['success' => true, 'message' => 'Record created successfully']);
         } else {
-            // Set success message and redirect
+            // Set success message in session and render page with modal
             $_SESSION['success_message'] = 'Record created successfully';
-            redirect(baseUrl() . '?table=' . urlencode($table));
+            $_SESSION['show_modal'] = true;
+            // Don't redirect - let the page render with the modal
+            return;
         }
     } catch (PDOException $e) {
         $errorMessage = 'Error creating record: ' . $e->getMessage();
@@ -348,7 +360,8 @@ function handleCreate(string $table, array $columns, ?string $primaryKey): void 
             jsonResponse(['success' => false, 'message' => $errorMessage], 500);
         } else {
             $_SESSION['error_message'] = $errorMessage;
-            redirect(baseUrl() . '?table=' . urlencode($table));
+            $_SESSION['show_modal'] = true;
+            return;
         }
     }
 }
@@ -385,6 +398,14 @@ function handleUpdate(string $table, $id, array $columns, string $primaryKey): v
                 $value = null;
             }
             
+            // For time fields, ensure proper format (HH:MM:SS)
+            if ($value && preg_match('/time/i', $type) && !preg_match('/date/i', $type)) {
+                // If it's in HH:MM format, convert to HH:MM:SS
+                if (preg_match('/^\d{2}:\d{2}$/', $value)) {
+                    $value = $value . ':00';
+                }
+            }
+            
             $params[] = $value;
         }
         
@@ -396,9 +417,11 @@ function handleUpdate(string $table, $id, array $columns, string $primaryKey): v
         if (isAjax()) {
             jsonResponse(['success' => true, 'message' => 'Record updated successfully']);
         } else {
-            // Set success message and redirect
+            // Set success message in session and render page with modal
             $_SESSION['success_message'] = 'Record updated successfully';
-            redirect(baseUrl() . '?table=' . urlencode($table));
+            $_SESSION['show_modal'] = true;
+            // Don't redirect - let the page render with the modal
+            return;
         }
     } catch (PDOException $e) {
         $errorMessage = 'Error updating record: ' . $e->getMessage();
@@ -408,7 +431,8 @@ function handleUpdate(string $table, $id, array $columns, string $primaryKey): v
             jsonResponse(['success' => false, 'message' => $errorMessage], 500);
         } else {
             $_SESSION['error_message'] = $errorMessage;
-            redirect(baseUrl() . '?table=' . urlencode($table));
+            $_SESSION['show_modal'] = true;
+            return;
         }
     }
 }
@@ -444,7 +468,11 @@ function handleDelete(string $table, $id, string $primaryKey): void {
     if (isAjax()) {
         jsonResponse(['success' => true, 'message' => 'Record deleted successfully']);
     } else {
-        redirect(baseUrl() . '?table=' . urlencode($table));
+        // Set success message in session and render page with modal
+        $_SESSION['success_message'] = 'Record deleted successfully';
+        $_SESSION['show_modal'] = true;
+        // Don't redirect - let the page render with the modal
+        return;
     }
 }
 
@@ -461,7 +489,11 @@ function handleRestore(string $table, $id, string $primaryKey): void {
     if (isAjax()) {
         jsonResponse(['success' => true, 'message' => 'Record restored successfully']);
     } else {
-        redirect(baseUrl() . '?table=' . urlencode($table));
+        // Set success message in session and render page with modal
+        $_SESSION['success_message'] = 'Record restored successfully';
+        $_SESSION['show_modal'] = true;
+        // Don't redirect - let the page render with the modal
+        return;
     }
 }
 
@@ -583,28 +615,32 @@ function getTableRows(string $table, array $columns, int $limit = 1000, int $off
     // Special filtering for students viewing course table
     if ($table === 'tblcourse') {
         $user = getCurrentUser();
-        if ($user && $user['role_name'] === 'student' && $user['student_id']) {
-            // Get student's program and year level
-            $stmt = $pdo->prepare('
-                SELECT s.program_id, s.year_level, p.program_code 
-                FROM tblstudent s 
-                LEFT JOIN tblprogram p ON s.program_id = p.program_id 
-                WHERE s.student_id = ? AND s.deleted_at IS NULL
-            ');
-            $stmt->execute([$user['student_id']]);
-            $student = $stmt->fetch();
+        if ($user && $user['role_name'] === 'student') {
+            // Get student's ID
+            $student_id = $user['student_id'] ?? null;
             
-            if ($student && $student['program_code']) {
-                // Expected section pattern for this student
-                $expectedSectionPattern = $student['program_code'] . '-' . $student['year_level'];
-                
-                // Only show courses that have sections for this student's program/year
+            if (!$student_id) {
+                // Try to find student by email or name
+                $stmt = $pdo->prepare('
+                    SELECT student_id
+                    FROM tblstudent s 
+                    WHERE (s.email = ? OR (s.first_name = ? AND s.last_name = ?)) 
+                    AND s.deleted_at IS NULL
+                    LIMIT 1
+                ');
+                $stmt->execute([$user['email'], $user['first_name'], $user['last_name']]);
+                $studentRecord = $stmt->fetch();
+                $student_id = $studentRecord['student_id'] ?? null;
+            }
+            
+            if ($student_id) {
+                // Filter courses to only those assigned to this student
                 $wheres[] = 'course_id IN (
-                    SELECT DISTINCT s.course_id 
-                    FROM tblsection s 
-                    WHERE s.section_code = ? AND s.deleted_at IS NULL
+                    SELECT course_id 
+                    FROM tblstudent_course 
+                    WHERE student_id = ? AND deleted_at IS NULL
                 )';
-                $params[] = $expectedSectionPattern;
+                $params[] = $student_id;
             } else {
                 // If no valid student record, show no courses
                 $wheres[] = '1 = 0';
@@ -614,6 +650,77 @@ function getTableRows(string $table, array $columns, int $limit = 1000, int $off
     
     $whereSql = !empty($wheres) ? 'WHERE ' . implode(' AND ', $wheres) : '';
     $sql = 'SELECT * FROM `' . $table . '` ' . $whereSql . ' ORDER BY ' . (db()->getPrimaryKey($table) ?: '1') . ' DESC LIMIT ' . $limit . ' OFFSET ' . $offset;
+    
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    
+    return $stmt->fetchAll();
+}
+
+/**
+ * Get student rows with program and year level information
+ */
+function getStudentRows(string $table, array $columns, int $limit = 1000, int $offset = 0, string $search = '', bool $showDeleted = false): array {
+    $pdo = db()->pdo();
+    
+    $wheres = [];
+    $params = [];
+    
+    // Check if table has deleted_at column
+    $hasDeletedAt = false;
+    foreach ($columns as $column) {
+        if ($column['Field'] === 'deleted_at') {
+            $hasDeletedAt = true;
+            break;
+        }
+    }
+    
+    // Soft delete filter (only if table has deleted_at column)
+    if ($hasDeletedAt) {
+        if ($showDeleted) {
+            $wheres[] = 's.deleted_at IS NOT NULL';
+        } else {
+            $wheres[] = 's.deleted_at IS NULL';
+        }
+    }
+    
+    // Search filter
+    if ($search !== '') {
+        $searchConditions = [
+            's.student_no LIKE ?',
+            's.first_name LIKE ?',
+            's.last_name LIKE ?',
+            's.email LIKE ?',
+            'p.program_name LIKE ?'
+        ];
+        $searchTerm = '%' . $search . '%';
+        $params = array_fill(0, count($searchConditions), $searchTerm);
+        $wheres[] = '(' . implode(' OR ', $searchConditions) . ')';
+    }
+    
+    // Program filter
+    $programFilter = $_GET['program_filter'] ?? '';
+    if ($programFilter !== '') {
+        $wheres[] = 's.program_id = ?';
+        $params[] = (int)$programFilter;
+    }
+    
+    // Year level filter
+    $yearFilter = $_GET['year_filter'] ?? '';
+    if ($yearFilter !== '') {
+        $wheres[] = 's.year_level = ?';
+        $params[] = (int)$yearFilter;
+    }
+    
+    $whereSql = !empty($wheres) ? 'WHERE ' . implode(' AND ', $wheres) : '';
+    
+    // Fetch students with pagination (15 per page)
+    $sql = 'SELECT s.*, p.program_name, p.program_code 
+            FROM tblstudent s 
+            LEFT JOIN tblprogram p ON s.program_id = p.program_id 
+            ' . $whereSql . ' 
+            ORDER BY p.program_name, s.year_level, s.last_name, s.first_name 
+            LIMIT ' . $limit . ' OFFSET ' . $offset;
     
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
@@ -644,6 +751,53 @@ function renderDashboard(array $tables): void {
     
     Template::set('tables', $tables);
     Template::display('pages/dashboard');
+    
+    renderFooter();
+}
+
+/**
+ * Render students view page with grouping by program and year level
+ */
+function renderStudentsView(string $table, array $columns, ?string $primaryKey, array $allColumns = []): void {
+    $search = $_GET['q'] ?? '';
+    $showDeleted = isset($_GET['show_deleted']) && $_GET['show_deleted'] === '1';
+    $page = max(1, (int)($_GET['page'] ?? 1));
+    $pageSize = 15; // 15 students per page
+    $offset = ($page - 1) * $pageSize;
+    
+    // Use allColumns for queries (includes deleted_at), fallback to columns if not provided
+    $queryColumns = !empty($allColumns) ? $allColumns : $columns;
+    
+    // Get rows and total count with program and year level info
+    $rows = getStudentRows($table, $queryColumns, $pageSize, $offset, $search, $showDeleted);
+    $totalRows = getTotalStudentCount($search, $showDeleted);
+    $totalPages = max(1, ceil($totalRows / $pageSize));
+    
+    renderHeader(humanizeTable($table), true);
+    
+    // Show success message if exists
+    if (isset($_SESSION['success_message'])) {
+        Template::set('successMessage', $_SESSION['success_message']);
+        unset($_SESSION['success_message']);
+    }
+    
+    // Show error message if exists
+    if (isset($_SESSION['error_message'])) {
+        Template::set('errorMessage', $_SESSION['error_message']);
+        unset($_SESSION['error_message']);
+    }
+    
+    Template::set('table', $table);
+    Template::set('columns', $columns);
+    Template::set('rows', $rows);
+    Template::set('primaryKey', $primaryKey);
+    Template::set('totalRecords', $totalRows);
+    Template::set('currentPage', $page);
+    Template::set('totalPages', $totalPages);
+    Template::set('searchQuery', $search);
+    Template::set('showDeleted', $showDeleted);
+    
+    Template::display('pages/students-view');
     
     renderFooter();
 }
@@ -739,30 +893,34 @@ function getTotalRowCount(string $table, array $columns, string $search = '', bo
     // Special filtering for students viewing course table
     if ($table === 'tblcourse') {
         $user = getCurrentUser();
-        if ($user && $user['role_name'] === 'student' && $user['student_id']) {
-            // Get student's program and year level
-            $stmt = $pdo->prepare('
-                SELECT s.program_id, s.year_level, p.program_code 
-                FROM tblstudent s 
-                LEFT JOIN tblprogram p ON s.program_id = p.program_id 
-                WHERE s.student_id = ? AND s.deleted_at IS NULL
-            ');
-            $stmt->execute([$user['student_id']]);
-            $student = $stmt->fetch();
+        if ($user && $user['role_name'] === 'student') {
+            // Get student's ID
+            $student_id = $user['student_id'] ?? null;
             
-            if ($student && $student['program_code']) {
-                // Expected section pattern for this student
-                $expectedSectionPattern = $student['program_code'] . '-' . $student['year_level'];
-                
-                // Only count courses that have sections for this student's program/year
+            if (!$student_id) {
+                // Try to find student by email or name
+                $stmt = $pdo->prepare('
+                    SELECT student_id
+                    FROM tblstudent s 
+                    WHERE (s.email = ? OR (s.first_name = ? AND s.last_name = ?)) 
+                    AND s.deleted_at IS NULL
+                    LIMIT 1
+                ');
+                $stmt->execute([$user['email'], $user['first_name'], $user['last_name']]);
+                $studentRecord = $stmt->fetch();
+                $student_id = $studentRecord['student_id'] ?? null;
+            }
+            
+            if ($student_id) {
+                // Filter courses to only those assigned to this student
                 $wheres[] = 'course_id IN (
-                    SELECT DISTINCT s.course_id 
-                    FROM tblsection s 
-                    WHERE s.section_code = ? AND s.deleted_at IS NULL
+                    SELECT course_id 
+                    FROM tblstudent_course 
+                    WHERE student_id = ? AND deleted_at IS NULL
                 )';
-                $params[] = $expectedSectionPattern;
+                $params[] = $student_id;
             } else {
-                // If no valid student record, count no courses
+                // If no valid student record, show no courses
                 $wheres[] = '1 = 0';
             }
         }
@@ -770,6 +928,62 @@ function getTotalRowCount(string $table, array $columns, string $search = '', bo
     
     $whereSql = !empty($wheres) ? 'WHERE ' . implode(' AND ', $wheres) : '';
     $sql = 'SELECT COUNT(*) FROM `' . $table . '` ' . $whereSql;
+    
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    
+    return (int)$stmt->fetchColumn();
+}
+
+/**
+ * Get total student count for pagination with filters
+ */
+function getTotalStudentCount(string $search = '', bool $showDeleted = false): int {
+    $pdo = db()->pdo();
+    
+    $wheres = [];
+    $params = [];
+    
+    // Soft delete filter
+    if ($showDeleted) {
+        $wheres[] = 's.deleted_at IS NOT NULL';
+    } else {
+        $wheres[] = 's.deleted_at IS NULL';
+    }
+    
+    // Search filter
+    if ($search !== '') {
+        $searchConditions = [
+            's.student_no LIKE ?',
+            's.first_name LIKE ?',
+            's.last_name LIKE ?',
+            's.email LIKE ?',
+            'p.program_name LIKE ?'
+        ];
+        $searchTerm = '%' . $search . '%';
+        $params = array_fill(0, count($searchConditions), $searchTerm);
+        $wheres[] = '(' . implode(' OR ', $searchConditions) . ')';
+    }
+    
+    // Program filter
+    $programFilter = $_GET['program_filter'] ?? '';
+    if ($programFilter !== '') {
+        $wheres[] = 's.program_id = ?';
+        $params[] = (int)$programFilter;
+    }
+    
+    // Year level filter
+    $yearFilter = $_GET['year_filter'] ?? '';
+    if ($yearFilter !== '') {
+        $wheres[] = 's.year_level = ?';
+        $params[] = (int)$yearFilter;
+    }
+    
+    $whereSql = !empty($wheres) ? 'WHERE ' . implode(' AND ', $wheres) : '';
+    
+    $sql = 'SELECT COUNT(*) FROM tblstudent s 
+            LEFT JOIN tblprogram p ON s.program_id = p.program_id 
+            ' . $whereSql;
     
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);

@@ -86,7 +86,18 @@ if (getRequestMethod() === 'POST') {
                 
                 // Refresh user data in session
                 $user = getCurrentUser(true); // Force refresh from database
-                $_SESSION['full_name'] = $user['first_name'] . ' ' . $user['last_name'];
+                
+                // Get full name from student record if available
+                $fullName = $user['username'];
+                if ($user['student_id']) {
+                    $stmt = $pdo->prepare('SELECT CONCAT(first_name, " ", last_name) as full_name FROM tblstudent WHERE student_id = ?');
+                    $stmt->execute([$user['student_id']]);
+                    $student = $stmt->fetch();
+                    if ($student && $student['full_name']) {
+                        $fullName = $student['full_name'];
+                    }
+                }
+                $_SESSION['full_name'] = $fullName;
                 
                 // Log the profile update
                 logError("Profile updated for user ID: {$user['user_id']} ({$user['username']})");
@@ -141,7 +152,18 @@ renderHeader('Profile', true);
                         <label for="first_name">First Name</label>
                         <input type="text" 
                                id="first_name" 
-                               value="<?php echo h($user['first_name']); ?>" 
+                               value="<?php 
+                                   // Get first name from student record if available
+                                   $firstName = $user['username'];
+                                   if ($user['student_id']) {
+                                       $pdo = db()->pdo();
+                                       $stmt = $pdo->prepare('SELECT first_name FROM tblstudent WHERE student_id = ?');
+                                       $stmt->execute([$user['student_id']]);
+                                       $student = $stmt->fetch();
+                                       if ($student) $firstName = $student['first_name'];
+                                   }
+                                   echo h($firstName);
+                               ?>" 
                                disabled>
                         <small class="field-help">Name cannot be changed</small>
                     </div>
@@ -150,7 +172,18 @@ renderHeader('Profile', true);
                         <label for="last_name">Last Name</label>
                         <input type="text" 
                                id="last_name" 
-                               value="<?php echo h($user['last_name']); ?>" 
+                               value="<?php 
+                                   // Get last name from student record if available
+                                   $lastName = '';
+                                   if ($user['student_id']) {
+                                       $pdo = db()->pdo();
+                                       $stmt = $pdo->prepare('SELECT last_name FROM tblstudent WHERE student_id = ?');
+                                       $stmt->execute([$user['student_id']]);
+                                       $student = $stmt->fetch();
+                                       if ($student) $lastName = $student['last_name'];
+                                   }
+                                   echo h($lastName);
+                               ?>" 
                                disabled>
                     </div>
                     

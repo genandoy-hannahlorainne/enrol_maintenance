@@ -147,7 +147,7 @@ renderHeader('Student Dashboard', true);
 <div class="student-dashboard">
     <div class="dashboard-header">
         <div class="welcome-section">
-            <h1>Welcome back, <?php echo h($user['first_name']); ?>!</h1>
+            <h1>Welcome back, <?php echo h($_SESSION['full_name'] ?? $user['username']); ?>!</h1>
             <?php if ($student): ?>
                 <p>Student ID: <?php echo h($student['student_no']); ?> | <?php echo h($student['program_name']); ?></p>
             <?php endif; ?>

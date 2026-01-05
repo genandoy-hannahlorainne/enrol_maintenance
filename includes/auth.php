@@ -26,18 +26,24 @@ function getCurrentUser(bool $refresh = false): ?array {
     }
     
     if ($user === null) {
-        $pdo = db()->pdo();
-        $stmt = $pdo->prepare('
-            SELECT u.*, r.role_name, r.permissions, r.role_description
-            FROM tbluser u 
-            JOIN tblrole r ON u.role_id = r.role_id 
-            WHERE u.user_id = ? AND u.is_active = 1 AND u.deleted_at IS NULL
-        ');
-        $stmt->execute([$_SESSION['user_id']]);
-        $user = $stmt->fetch();
-        
-        if ($user) {
-            $user['permissions'] = json_decode($user['permissions'] ?? '[]', true);
+        try {
+            $pdo = db()->pdo();
+            $stmt = $pdo->prepare('
+                SELECT u.*, r.role_name, r.permissions, r.role_description
+                FROM tbluser u 
+                JOIN tblrole r ON u.role_id = r.role_id 
+                WHERE u.user_id = ? AND u.is_active = 1 AND u.deleted_at IS NULL
+            ');
+            $stmt->execute([$_SESSION['user_id']]);
+            $user = $stmt->fetch();
+            
+            if ($user) {
+                $user['permissions'] = json_decode($user['permissions'] ?? '[]', true);
+            }
+        } catch (PDOException $e) {
+            // If database connection fails, log error and return null
+            logError('Database connection error in getCurrentUser: ' . $e->getMessage());
+            return null;
         }
     }
     
@@ -133,11 +139,26 @@ function loginUser(string $username, string $password): array {
     // Update last login
     updateLastLogin($user['user_id']);
     
+    // Get full name from student record if available
+    $fullName = $user['username'];
+    if ($user['student_id']) {
+        $stmt = $pdo->prepare('
+            SELECT CONCAT(first_name, " ", last_name) as full_name 
+            FROM tblstudent 
+            WHERE student_id = ?
+        ');
+        $stmt->execute([$user['student_id']]);
+        $student = $stmt->fetch();
+        if ($student && $student['full_name']) {
+            $fullName = $student['full_name'];
+        }
+    }
+    
     // Set session
     $_SESSION['user_id'] = $user['user_id'];
     $_SESSION['username'] = $user['username'];
     $_SESSION['role_name'] = $user['role_name'];
-    $_SESSION['full_name'] = $user['first_name'] . ' ' . $user['last_name'];
+    $_SESSION['full_name'] = $fullName;
     
     // Create session record
     createUserSession($user['user_id']);
@@ -241,10 +262,15 @@ function createUserSession(int $userId): void {
  * Remove user session record
  */
 function removeUserSession(int $userId): void {
-    $pdo = db()->pdo();
-    
-    $stmt = $pdo->prepare('DELETE FROM tbluser_session WHERE user_id = ?');
-    $stmt->execute([$userId]);
+    try {
+        $pdo = db()->pdo();
+        
+        $stmt = $pdo->prepare('DELETE FROM tbluser_session WHERE user_id = ?');
+        $stmt->execute([$userId]);
+    } catch (Exception $e) {
+        // If database is unavailable, just log and continue
+        logError('Error removing user session: ' . $e->getMessage());
+    }
 }
 
 /**

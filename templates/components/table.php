@@ -73,8 +73,13 @@ $visibleColumns = array_filter($columns, function($column) use ($tableHiddenColu
                             <td>
                                 <?php 
                                 $value = $row[$column['Field']] ?? '';
-                                if (isDateColumn($column['Type']) && $value) {
+                                $type = strtolower($column['Type']);
+                                
+                                if (isDateColumn($type) && $value) {
                                     echo h(date('M j, Y', strtotime($value)));
+                                } elseif (preg_match('/time/i', $type) && !preg_match('/date/i', $type) && $value) {
+                                    // Format time fields as HH:MM (without seconds)
+                                    echo h(substr($value, 0, 5));
                                 } elseif (is_bool($value)) {
                                     echo $value ? 'Yes' : 'No';
                                 } elseif (strlen($value) > 50) {

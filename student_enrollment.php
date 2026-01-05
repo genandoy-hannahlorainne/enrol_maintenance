@@ -36,8 +36,18 @@ if ($user['student_id']) {
     ');
     $stmt->execute([$user['student_id']]);
     $student = $stmt->fetch();
-} elseif ($user['role_name'] === 'student') {
-    // Try to find student record by email or name
+} elseif ($user['role_name'] === 'super_admin' && !empty($_GET['student_id'])) {
+    // Super admin selecting a student
+    $stmt = $pdo->prepare('
+        SELECT s.*, p.program_name, p.program_code 
+        FROM tblstudent s 
+        LEFT JOIN tblprogram p ON s.program_id = p.program_id 
+        WHERE s.student_id = ? AND s.deleted_at IS NULL
+    ');
+    $stmt->execute([$_GET['student_id']]);
+    $student = $stmt->fetch();
+} else {
+    // Try to find student record by email or name (for both students and super_admin)
     $stmt = $pdo->prepare('
         SELECT s.*, p.program_name, p.program_code 
         FROM tblstudent s 
@@ -49,8 +59,8 @@ if ($user['student_id']) {
     $stmt->execute([$user['email'], $user['first_name'], $user['last_name']]);
     $student = $stmt->fetch();
     
-    // If found, link the student record to the user
-    if ($student) {
+    // If found, link the student record to the user (only for students, not super_admin)
+    if ($student && $user['role_name'] === 'student') {
         $stmt = $pdo->prepare('UPDATE tbluser SET student_id = ? WHERE user_id = ?');
         $stmt->execute([$student['student_id'], $user['user_id']]);
         
@@ -82,34 +92,155 @@ if (getRequestMethod() === 'POST') {
                 if ($stmt->fetch()) {
                     $error = 'You are already enrolled in this section.';
                 } else {
-                    // Check section capacity
+                    // Get course ID for this section
                     $stmt = $pdo->prepare('
-                        SELECT s.max_capacity, COUNT(e.enrollment_id) as current_enrolled
-                        FROM tblsection s
-                        LEFT JOIN tblenrollment e ON s.section_id = e.section_id AND e.deleted_at IS NULL
-                        WHERE s.section_id = ? AND s.deleted_at IS NULL
-                        GROUP BY s.section_id
+                        SELECT course_id FROM tblsection WHERE section_id = ? AND deleted_at IS NULL
                     ');
                     $stmt->execute([$sectionId]);
-                    $sectionInfo = $stmt->fetch();
+                    $sectionData = $stmt->fetch();
                     
-                    if (!$sectionInfo) {
+                    if (!$sectionData) {
                         $error = 'Section not found or not available.';
-                    } elseif ($sectionInfo['current_enrolled'] >= $sectionInfo['max_capacity']) {
-                        $error = 'Section is full. Cannot enroll.';
                     } else {
-                        // Enroll student
+                        $courseId = $sectionData['course_id'];
+                        
+                        // Check prerequisites
                         $stmt = $pdo->prepare('
-                            INSERT INTO tblenrollment (student_id, section_id, date_enrolled, status) 
-                            VALUES (?, ?, NOW(), "Enrolled")
+                            SELECT cp.prereq_course_id, c.course_code, c.course_title
+                            FROM tblcourse_prerequisite cp
+                            JOIN tblcourse c ON cp.prereq_course_id = c.course_id
+                            WHERE cp.course_id = ? AND cp.deleted_at IS NULL
                         ');
-                        $stmt->execute([$student['student_id'], $sectionId]);
-                        $success = 'Successfully enrolled in the course section!';
+                        $stmt->execute([$courseId]);
+                        $prerequisites = $stmt->fetchAll();
+                        
+                        $unmetPrerequisites = [];
+                        if (!empty($prerequisites)) {
+                            foreach ($prerequisites as $prereq) {
+                                // Check if student has completed this prerequisite
+                                $stmt = $pdo->prepare('
+                                    SELECT e.enrollment_id 
+                                    FROM tblenrollment e
+                                    JOIN tblsection s ON e.section_id = s.section_id
+                                    WHERE e.student_id = ? 
+                                    AND s.course_id = ? 
+                                    AND e.status = "Enrolled"
+                                    AND e.deleted_at IS NULL
+                                ');
+                                $stmt->execute([$student['student_id'], $prereq['prereq_course_id']]);
+                                
+                                if (!$stmt->fetch()) {
+                                    $unmetPrerequisites[] = $prereq['course_code'] . ' - ' . $prereq['course_title'];
+                                }
+                            }
+                        }
+                        
+                        if (!empty($unmetPrerequisites)) {
+                            $error = 'You cannot enroll in this course. Unmet prerequisites: ' . implode(', ', $unmetPrerequisites);
+                        } else {
+                            // Check section capacity
+                            $stmt = $pdo->prepare('
+                                SELECT s.max_capacity, COUNT(e.enrollment_id) as current_enrolled
+                                FROM tblsection s
+                                LEFT JOIN tblenrollment e ON s.section_id = e.section_id AND e.deleted_at IS NULL
+                                WHERE s.section_id = ? AND s.deleted_at IS NULL
+                                GROUP BY s.section_id
+                            ');
+                            $stmt->execute([$sectionId]);
+                            $sectionInfo = $stmt->fetch();
+                            
+                            if (!$sectionInfo) {
+                                $error = 'Section not found or not available.';
+                            } elseif ($sectionInfo['current_enrolled'] >= $sectionInfo['max_capacity']) {
+                                $error = 'Section is full. Cannot enroll.';
+                            } else {
+                                // Enroll student
+                                $stmt = $pdo->prepare('
+                                    INSERT INTO tblenrollment (student_id, section_id, date_enrolled, status) 
+                                    VALUES (?, ?, NOW(), "Enrolled")
+                                ');
+                                $stmt->execute([$student['student_id'], $sectionId]);
+                                $success = 'Successfully enrolled in the course section!';
+                            }
+                        }
                     }
                 }
             } catch (Exception $e) {
                 logError('Enrollment error: ' . $e->getMessage());
                 $error = 'Error processing enrollment. Please try again.';
+            }
+        } elseif ($action === 'backup_enrollments') {
+            // Backup current enrollments
+            try {
+                $stmt = $pdo->prepare('
+                    SELECT e.enrollment_id, e.section_id, s.course_id, c.course_code, c.course_title
+                    FROM tblenrollment e
+                    JOIN tblsection s ON e.section_id = s.section_id
+                    JOIN tblcourse c ON s.course_id = c.course_id
+                    WHERE e.student_id = ? AND e.deleted_at IS NULL AND e.status = "Enrolled"
+                    ORDER BY c.course_code
+                ');
+                $stmt->execute([$student['student_id']]);
+                $enrollments = $stmt->fetchAll();
+                
+                if (empty($enrollments)) {
+                    $error = 'No active enrollments to backup.';
+                } else {
+                    // Store backup in session
+                    $_SESSION['enrollment_backup'] = [
+                        'timestamp' => date('Y-m-d H:i:s'),
+                        'student_id' => $student['student_id'],
+                        'enrollments' => $enrollments,
+                        'count' => count($enrollments)
+                    ];
+                    $success = 'Backup created successfully! (' . count($enrollments) . ' course' . (count($enrollments) !== 1 ? 's' : '') . ')';
+                }
+            } catch (Exception $e) {
+                logError('Backup enrollments error: ' . $e->getMessage());
+                $error = 'Error creating backup. Please try again.';
+            }
+        } elseif ($action === 'restore_enrollments') {
+            // Restore from backup
+            try {
+                if (empty($_SESSION['enrollment_backup'])) {
+                    $error = 'No backup found. Please create a backup first.';
+                } elseif ($_SESSION['enrollment_backup']['student_id'] !== $student['student_id']) {
+                    $error = 'Backup is for a different student.';
+                } else {
+                    $backup = $_SESSION['enrollment_backup'];
+                    $restoredCount = 0;
+                    $skippedCount = 0;
+                    
+                    foreach ($backup['enrollments'] as $backupEnrollment) {
+                        // Check if already enrolled
+                        $stmt = $pdo->prepare('
+                            SELECT enrollment_id FROM tblenrollment 
+                            WHERE student_id = ? AND section_id = ? AND deleted_at IS NULL
+                        ');
+                        $stmt->execute([$student['student_id'], $backupEnrollment['section_id']]);
+                        
+                        if ($stmt->fetch()) {
+                            $skippedCount++;
+                        } else {
+                            // Re-enroll
+                            $stmt = $pdo->prepare('
+                                INSERT INTO tblenrollment (student_id, section_id, date_enrolled, status)
+                                VALUES (?, ?, CURDATE(), "Enrolled")
+                            ');
+                            $stmt->execute([$student['student_id'], $backupEnrollment['section_id']]);
+                            $restoredCount++;
+                        }
+                    }
+                    
+                    $message = 'Restored ' . $restoredCount . ' course' . ($restoredCount !== 1 ? 's' : '');
+                    if ($skippedCount > 0) {
+                        $message .= ' (' . $skippedCount . ' already enrolled)';
+                    }
+                    $success = $message . '.';
+                }
+            } catch (Exception $e) {
+                logError('Restore enrollments error: ' . $e->getMessage());
+                $error = 'Error restoring enrollments. Please try again.';
             }
         } elseif ($action === 'drop' && $sectionId) {
             $confirmPassword = $_POST['confirm_password'] ?? '';
@@ -179,49 +310,70 @@ try {
     logError('Error fetching current term: ' . $e->getMessage());
 }
 
-// Get available courses for student's program and year level
+// Get available courses for student from sections matching their year level
+// Show sections where section_code matches the student's year level (e.g., "DIT-3" for year 3)
 $availableSections = [];
 if ($student && $currentTerm) {
-    // Get student's program code to match with section codes
     $stmt = $pdo->prepare('
-        SELECT p.program_code 
-        FROM tblprogram p 
-        WHERE p.program_id = ? AND p.deleted_at IS NULL
+        SELECT 
+            s.*,
+            c.course_code,
+            c.course_title,
+            c.units,
+            i.first_name as instructor_first_name,
+            i.last_name as instructor_last_name,
+            r.room_code as room_name,
+            CONCAT(s.day_pattern, " ", TIME_FORMAT(s.start_time, "%h:%i %p"), " - ", TIME_FORMAT(s.end_time, "%h:%i %p")) as schedule,
+            COUNT(e.enrollment_id) as current_enrolled,
+            MAX(CASE WHEN e.student_id = ? THEN e.enrollment_id END) as student_enrollment_id
+        FROM tblsection s
+        JOIN tblcourse c ON s.course_id = c.course_id
+        LEFT JOIN tblinstructor i ON s.instructor_id = i.instructor_id
+        LEFT JOIN tblroom r ON s.room_id = r.room_id
+        LEFT JOIN tblenrollment e ON s.section_id = e.section_id AND e.deleted_at IS NULL
+        WHERE s.term_id = ? 
+        AND s.deleted_at IS NULL 
+        AND c.deleted_at IS NULL
+        AND (
+            s.section_code LIKE CONCAT("DIT-", ?, "%")
+            OR s.section_code LIKE CONCAT("DIT ", ?, "%")
+            OR s.section_code LIKE CONCAT("DIT", ?, "%")
+        )
+        GROUP BY s.section_id
+        ORDER BY c.course_code, s.section_code
     ');
-    $stmt->execute([$student['program_id']]);
-    $studentProgram = $stmt->fetch();
+    $stmt->execute([$student['student_id'], $currentTerm['term_id'], $student['year_level'], $student['year_level'], $student['year_level']]);
+    $availableSections = $stmt->fetchAll();
     
-    if ($studentProgram) {
-        // Create the expected section code pattern for the student's program and year
-        // Format: PROGRAM_CODE-YEAR_LEVEL (e.g., "DIT-3", "BSIT-2")
-        $expectedSectionPattern = $studentProgram['program_code'] . '-' . $student['year_level'];
-        
+    // Get prerequisites for each section
+    foreach ($availableSections as &$section) {
         $stmt = $pdo->prepare('
-            SELECT 
-                s.*,
-                c.course_code,
-                c.course_title,
-                c.units,
-                i.first_name as instructor_first_name,
-                i.last_name as instructor_last_name,
-                r.room_code as room_name,
-                CONCAT(s.day_pattern, " ", TIME_FORMAT(s.start_time, "%h:%i %p"), " - ", TIME_FORMAT(s.end_time, "%h:%i %p")) as schedule,
-                COUNT(e.enrollment_id) as current_enrolled,
-                MAX(CASE WHEN e.student_id = ? THEN e.enrollment_id END) as student_enrollment_id
-            FROM tblsection s
-            JOIN tblcourse c ON s.course_id = c.course_id
-            LEFT JOIN tblinstructor i ON s.instructor_id = i.instructor_id
-            LEFT JOIN tblroom r ON s.room_id = r.room_id
-            LEFT JOIN tblenrollment e ON s.section_id = e.section_id AND e.deleted_at IS NULL
-            WHERE s.term_id = ? 
-            AND s.deleted_at IS NULL 
-            AND c.deleted_at IS NULL
-            AND s.section_code = ?
-            GROUP BY s.section_id
-            ORDER BY c.course_code, s.section_code
+            SELECT cp.prereq_course_id, c.course_code, c.course_title
+            FROM tblcourse_prerequisite cp
+            JOIN tblcourse c ON cp.prereq_course_id = c.course_id
+            WHERE cp.course_id = ? AND cp.deleted_at IS NULL
         ');
-        $stmt->execute([$student['student_id'], $currentTerm['term_id'], $expectedSectionPattern]);
-        $availableSections = $stmt->fetchAll();
+        $stmt->execute([$section['course_id']]);
+        $section['prerequisites'] = $stmt->fetchAll();
+        
+        // Check which prerequisites are met
+        $section['unmet_prerequisites'] = [];
+        foreach ($section['prerequisites'] as $prereq) {
+            $stmt = $pdo->prepare('
+                SELECT e.enrollment_id 
+                FROM tblenrollment e
+                JOIN tblsection s ON e.section_id = s.section_id
+                WHERE e.student_id = ? 
+                AND s.course_id = ? 
+                AND e.status = "Enrolled"
+                AND e.deleted_at IS NULL
+            ');
+            $stmt->execute([$student['student_id'], $prereq['prereq_course_id']]);
+            
+            if (!$stmt->fetch()) {
+                $section['unmet_prerequisites'][] = $prereq;
+            }
+        }
     }
 }
 
@@ -273,6 +425,11 @@ renderHeader('Course Enrollment', true);
             <?php echo iconSvg('check-circle', 'icon'); ?>
             <span><?php echo h($success); ?></span>
         </div>
+        <script>
+            document.addEventListener('DOMContentLoaded', function() {
+                showSuccessModal('<?php echo addslashes($success); ?>');
+            });
+        </script>
     <?php endif; ?>
     
     <?php if ($error): ?>
@@ -280,23 +437,78 @@ renderHeader('Course Enrollment', true);
             <?php echo iconSvg('exclamation', 'icon'); ?>
             <span><?php echo h($error); ?></span>
         </div>
+        <script>
+            document.addEventListener('DOMContentLoaded', function() {
+                showErrorModal('<?php echo addslashes($error); ?>');
+            });
+        </script>
     <?php endif; ?>
     
     <?php if (!$student): ?>
         <div class="alert alert-warning">
             <?php echo iconSvg('exclamation-circle', 'icon'); ?>
-            <span>No student record found. You need to create your student record first.</span>
+            <span>No student record found.</span>
         </div>
-        <div class="create-record-card">
-            <div class="card-content">
-                <h3><?php echo iconSvg('student', 'icon'); ?> Create Your Student Record</h3>
-                <p>To access enrollment features, you need to create your student record with your program and year level information.</p>
-                <a href="<?php echo baseUrl(); ?>create_student_record.php" class="btn primary">
-                    <?php echo iconSvg('add', 'icon'); ?>
-                    Create Student Record
-                </a>
+        
+        <?php if ($user['role_name'] === 'super_admin'): ?>
+            <!-- Super Admin Student Selector -->
+            <div class="student-selector-card">
+                <div class="card-header">
+                    <h3><?php echo iconSvg('student', 'icon'); ?> Select Student</h3>
+                </div>
+                <div class="card-body">
+                    <form method="get">
+                        <div class="form-row">
+                            <label for="student_search">Search Student</label>
+                            <input type="text" id="student_search" name="student_search" placeholder="Enter student number or name" value="<?php echo h($_GET['student_search'] ?? ''); ?>">
+                        </div>
+                        <button type="submit" class="btn primary">Search</button>
+                    </form>
+                    
+                    <?php if (!empty($_GET['student_search'])): ?>
+                        <?php
+                        $searchTerm = '%' . $_GET['student_search'] . '%';
+                        $stmt = $pdo->prepare('
+                            SELECT s.*, p.program_name, p.program_code
+                            FROM tblstudent s
+                            LEFT JOIN tblprogram p ON s.program_id = p.program_id
+                            WHERE (s.student_no LIKE ? OR s.first_name LIKE ? OR s.last_name LIKE ?)
+                            AND s.deleted_at IS NULL
+                            ORDER BY s.student_no
+                            LIMIT 20
+                        ');
+                        $stmt->execute([$searchTerm, $searchTerm, $searchTerm]);
+                        $searchResults = $stmt->fetchAll();
+                        ?>
+                        
+                        <?php if (empty($searchResults)): ?>
+                            <p style="margin-top: 1rem; color: var(--bento-text-secondary);">No students found.</p>
+                        <?php else: ?>
+                            <div class="student-list" style="margin-top: 1rem;">
+                                <?php foreach ($searchResults as $s): ?>
+                                    <a href="?student_id=<?php echo $s['student_id']; ?>" class="student-item">
+                                        <div class="student-number"><?php echo h($s['student_no']); ?></div>
+                                        <div class="student-name"><?php echo h($s['first_name'] . ' ' . $s['last_name']); ?></div>
+                                        <div class="student-program"><?php echo h($s['program_code'] . ' - Year ' . $s['year_level']); ?></div>
+                                    </a>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                </div>
             </div>
-        </div>
+        <?php else: ?>
+            <div class="create-record-card">
+                <div class="card-content">
+                    <h3><?php echo iconSvg('student', 'icon'); ?> Create Your Student Record</h3>
+                    <p>To access enrollment features, you need to create your student record with your program and year level information.</p>
+                    <a href="<?php echo baseUrl(); ?>create_student_record.php" class="btn primary">
+                        <?php echo iconSvg('add', 'icon'); ?>
+                        Create Student Record
+                    </a>
+                </div>
+            </div>
+        <?php endif; ?>
     <?php elseif (!$currentTerm): ?>
         <div class="alert alert-info">
             <?php echo iconSvg('info-cicle', 'icon'); ?>
@@ -337,6 +549,28 @@ renderHeader('Course Enrollment', true);
                 <h3><?php echo iconSvg('check-circle', 'icon'); ?> Current Enrollments</h3>
                 <span class="enrollment-count"><?php echo count($currentEnrollments); ?> course<?php echo count($currentEnrollments) !== 1 ? 's' : ''; ?></span>
             </div>
+            
+            <?php if (!empty($currentEnrollments)): ?>
+                <div class="backup-restore-actions">
+                    <form method="post" style="display: inline;">
+                        <input type="hidden" name="csrf_token" value="<?php echo generateCsrfToken(); ?>">
+                        <input type="hidden" name="action" value="backup_enrollments">
+                        <button type="submit" class="btn secondary sm" title="Save a backup of your current enrollments">
+                            <?php echo iconSvg('download', 'icon'); ?>
+                            Backup Enrollments
+                        </button>
+                    </form>
+                    
+                    <form method="post" style="display: inline;">
+                        <input type="hidden" name="csrf_token" value="<?php echo generateCsrfToken(); ?>">
+                        <input type="hidden" name="action" value="restore_enrollments">
+                        <button type="submit" class="btn secondary sm" title="Restore from your last backup" onclick="return confirm('This will restore your enrollments from the last backup. Continue?')">
+                            <?php echo iconSvg('upload', 'icon'); ?>
+                            Restore Enrollments
+                        </button>
+                    </form>
+                </div>
+            <?php endif; ?>
             
             <?php if (empty($currentEnrollments)): ?>
                 <div class="no-data">
@@ -396,13 +630,13 @@ renderHeader('Course Enrollment', true);
                 <span class="enrollment-count"><?php echo count($availableSections); ?> section<?php echo count($availableSections) !== 1 ? 's' : ''; ?> available</span>
             </div>
             
-            <?php if ($student && isset($studentProgram)): ?>
+            <?php if ($student): ?>
                 <div class="program-info">
                     <div class="info-badge">
                         <?php echo iconSvg('info', 'icon'); ?>
                         <div class="info-badge-content">
-                            <span>Showing courses for: <strong><?php echo h($student['program_name']); ?> - Year <?php echo h($student['year_level']); ?></strong></span>
-                            <small>(Section: <?php echo h($studentProgram['program_code'] . '-' . $student['year_level']); ?>)</small>
+                            <span>Showing courses assigned to: <strong><?php echo h($student['program_name']); ?> - Year <?php echo h($student['year_level']); ?></strong></span>
+                            <small>Based on your student record</small>
                         </div>
                     </div>
                 </div>
@@ -411,9 +645,9 @@ renderHeader('Course Enrollment', true);
             <?php if (empty($availableSections)): ?>
                 <div class="no-data">
                     <?php echo iconSvg('course', 'icon lg'); ?>
-                    <?php if ($student && isset($studentProgram)): ?>
+                    <?php if ($student): ?>
                         <p>No courses available for <strong><?php echo h($student['program_name']); ?> - Year <?php echo h($student['year_level']); ?></strong> in the current term.</p>
-                        <p><small>Courses are only shown for your specific program and year level. If you believe this is incorrect, please contact the registrar.</small></p>
+                        <p><small>Courses are assigned based on your program and year level. If you believe this is incorrect, please contact the registrar.</small></p>
                     <?php else: ?>
                         <p>No courses available for enrollment at this time.</p>
                     <?php endif; ?>
@@ -431,6 +665,7 @@ renderHeader('Course Enrollment', true);
                                 <th>Schedule</th>
                                 <th>Room</th>
                                 <th>Capacity</th>
+                                <th>Prerequisites</th>
                                 <th>Status</th>
                                 <th>Actions</th>
                             </tr>
@@ -440,7 +675,8 @@ renderHeader('Course Enrollment', true);
                                 <?php 
                                 $isEnrolled = !empty($section['student_enrollment_id']);
                                 $isFull = $section['current_enrolled'] >= $section['max_capacity'];
-                                $canEnroll = !$isEnrolled && !$isFull;
+                                $hasUnmetPrerequisites = !empty($section['unmet_prerequisites']);
+                                $canEnroll = !$isEnrolled && !$isFull && !$hasUnmetPrerequisites;
                                 ?>
                                 <tr class="<?php echo $isEnrolled ? 'enrolled-row' : ''; ?>">
                                     <td><?php echo h($section['course_code']); ?></td>
@@ -456,10 +692,27 @@ renderHeader('Course Enrollment', true);
                                         </span>
                                     </td>
                                     <td>
+                                        <?php if (empty($section['prerequisites'])): ?>
+                                            <span class="prerequisite-badge none">None</span>
+                                        <?php else: ?>
+                                            <div class="prerequisite-list">
+                                                <?php foreach ($section['prerequisites'] as $prereq): ?>
+                                                    <?php $isMet = !in_array($prereq['prereq_course_id'], array_column($section['unmet_prerequisites'], 'prereq_course_id')); ?>
+                                                    <span class="prerequisite-badge <?php echo $isMet ? 'met' : 'unmet'; ?>" title="<?php echo h($prereq['course_title']); ?>">
+                                                        <?php echo h($prereq['course_code']); ?>
+                                                        <?php echo $isMet ? '✓' : '✗'; ?>
+                                                    </span>
+                                                <?php endforeach; ?>
+                                            </div>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td>
                                         <?php if ($isEnrolled): ?>
                                             <span class="status-badge success">Enrolled</span>
                                         <?php elseif ($isFull): ?>
                                             <span class="status-badge danger">Full</span>
+                                        <?php elseif ($hasUnmetPrerequisites): ?>
+                                            <span class="status-badge warning">Prerequisites</span>
                                         <?php else: ?>
                                             <span class="status-badge info">Available</span>
                                         <?php endif; ?>
@@ -477,6 +730,11 @@ renderHeader('Course Enrollment', true);
                                             </form>
                                         <?php elseif ($isEnrolled): ?>
                                             <span class="text-success">✓ Enrolled</span>
+                                        <?php elseif ($hasUnmetPrerequisites): ?>
+                                            <button class="btn secondary sm" disabled title="Complete prerequisites first">
+                                                <?php echo iconSvg('lock', 'icon'); ?>
+                                                Locked
+                                            </button>
                                         <?php else: ?>
                                             <span class="text-muted">Not Available</span>
                                         <?php endif; ?>
@@ -585,6 +843,46 @@ renderHeader('Course Enrollment', true);
     border: 1px solid var(--bento-border);
 }
 
+.backup-restore-actions {
+    display: flex;
+    gap: 0.75rem;
+    margin-bottom: 1.5rem;
+    padding: 1rem;
+    background: var(--bento-bg);
+    border-radius: var(--bento-radius);
+    border: 1px solid var(--bento-border);
+}
+
+.backup-restore-actions form {
+    display: inline;
+}
+
+.backup-restore-actions .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.625rem 1rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    border-radius: 6px;
+    text-decoration: none;
+    transition: all 0.2s ease;
+    border: none;
+    cursor: pointer;
+}
+
+.backup-restore-actions .btn.secondary {
+    background: white;
+    color: #374151;
+    border: 1.5px solid #e5e7eb;
+}
+
+.backup-restore-actions .btn.secondary:hover {
+    background: #f9fafb;
+    border-color: #d1d5db;
+    transform: translateY(-1px);
+}
+
 .enrolled-row {
     background: rgba(16, 185, 129, 0.05);
 }
@@ -617,6 +915,38 @@ renderHeader('Course Enrollment', true);
 .text-muted {
     color: var(--bento-text-muted);
     font-size: 0.875rem;
+}
+
+.prerequisite-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.prerequisite-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.prerequisite-badge.none {
+    background: #e5e7eb;
+    color: #6b7280;
+}
+
+.prerequisite-badge.met {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.prerequisite-badge.unmet {
+    background: #fee2e2;
+    color: #7f1d1d;
 }
 
 .program-info {
@@ -907,6 +1237,114 @@ renderHeader('Course Enrollment', true);
 .password-confirm input::placeholder {
     color: var(--bento-text-muted);
 }
+
+/* Student Selector Styles */
+.student-selector-card {
+    background: var(--bento-surface);
+    border: 1px solid var(--bento-border);
+    border-radius: var(--bento-radius-lg);
+    box-shadow: var(--bento-shadow);
+    margin-bottom: 2rem;
+    overflow: hidden;
+}
+
+.student-selector-card .card-header {
+    padding: 1.5rem;
+    background: var(--bento-bg);
+    border-bottom: 1px solid var(--bento-border);
+}
+
+.student-selector-card .card-header h3 {
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--bento-text-primary);
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.student-selector-card .card-body {
+    padding: 1.5rem;
+}
+
+.student-selector-card .form-row {
+    margin-bottom: 1rem;
+}
+
+.student-selector-card .form-row label {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-weight: 500;
+    color: var(--bento-text-primary);
+    font-size: 0.875rem;
+}
+
+.student-selector-card .form-row input {
+    width: 100%;
+    padding: 0.75rem;
+    border: 1px solid var(--bento-border);
+    border-radius: var(--bento-radius);
+    font-size: 0.875rem;
+    background: var(--bento-surface);
+    color: var(--bento-text-primary);
+    box-sizing: border-box;
+}
+
+.student-selector-card .btn {
+    padding: 0.75rem 1.5rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    border-radius: var(--bento-radius);
+    transition: all 0.2s ease;
+    border: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.student-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.student-item {
+    display: block;
+    padding: 1rem;
+    background: var(--bento-bg);
+    border: 1px solid var(--bento-border);
+    border-radius: var(--bento-radius);
+    text-decoration: none;
+    color: inherit;
+    transition: all 0.2s ease;
+    cursor: pointer;
+}
+
+.student-item:hover {
+    background: var(--bento-surface);
+    border-color: var(--bento-primary);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.student-number {
+    font-weight: 600;
+    color: var(--bento-text-primary);
+    font-size: 0.9375rem;
+}
+
+.student-name {
+    color: var(--bento-text-secondary);
+    font-size: 0.875rem;
+    margin-top: 0.25rem;
+}
+
+.student-program {
+    color: var(--bento-text-muted);
+    font-size: 0.8125rem;
+    margin-top: 0.25rem;
+}
 </style>
 
 <!-- Drop Confirmation Modal -->
@@ -983,6 +1421,56 @@ document.addEventListener('keydown', function(e) {
         closeDropModal();
     }
 });
+</script>
+
+<?php renderFooter(); ?>
+
+<!-- Modal Functions for Success/Error Messages -->
+<script>
+function showSuccessModal(message) {
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.style.display = 'flex';
+    modal.innerHTML = `
+        <div class="modal-popup modal-success">
+            <div class="modal-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="icon">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+            </div>
+            <h3 class="modal-title">Success!</h3>
+            <p class="modal-message">${message}</p>
+            <button class="btn primary" onclick="this.closest('.modal-overlay').remove();">OK</button>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    
+    // Auto-close after 3 seconds
+    setTimeout(() => {
+        if (modal.parentNode) {
+            modal.remove();
+        }
+    }, 3000);
+}
+
+function showErrorModal(message) {
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay';
+    modal.style.display = 'flex';
+    modal.innerHTML = `
+        <div class="modal-popup modal-error">
+            <div class="modal-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="icon">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c.866 1.5 2.926 2.875 5.303 2.875s4.437-1.375 5.303-2.875M21 20.75H3" />
+                </svg>
+            </div>
+            <h3 class="modal-title">Error</h3>
+            <p class="modal-message">${message}</p>
+            <button class="btn danger" onclick="this.closest('.modal-overlay').remove();">OK</button>
+        </div>
+    `;
+    document.body.appendChild(modal);
+}
 </script>
 
 <?php renderFooter(); ?>

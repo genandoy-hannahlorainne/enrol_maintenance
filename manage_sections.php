@@ -35,16 +35,43 @@ if (getRequestMethod() === 'POST') {
             $yearLevel = $_POST['year_level'] ?? '';
             $courseIds = $_POST['course_ids'] ?? [];
             $termId = $_POST['term_id'] ?? '';
-            $instructorId = $_POST['instructor_id'] ?? '';
-            $roomId = $_POST['room_id'] ?? '';
-            $dayPattern = $_POST['day_pattern'] ?? '';
-            $startTime = $_POST['start_time'] ?? '';
-            $endTime = $_POST['end_time'] ?? '';
-            $maxCapacity = $_POST['max_capacity'] ?? 30;
+            $instructorId = $_POST['instructor_id'] ?? null;
+            
+            // Get course-specific schedules
+            $courseSchedules = $_POST['course_schedules'] ?? [];
             
             if (empty($programCode) || empty($yearLevel) || empty($courseIds) || empty($termId)) {
                 $error = 'Please fill in all required fields.';
+            } elseif (empty($courseSchedules)) {
+                $error = 'Please add at least one schedule for each course. (No schedule data received)';
+                // Debug: log what we received
+                logError('No course_schedules in POST. POST keys: ' . implode(', ', array_keys($_POST)));
             } else {
+                // Validate that each course has at least one complete schedule
+                $validationError = '';
+                foreach ($courseIds as $courseId) {
+                    if (empty($courseSchedules[$courseId])) {
+                        $validationError = "Please configure at least one schedule for each selected course.";
+                        break;
+                    }
+                    
+                    $hasValidSchedule = false;
+                    foreach ($courseSchedules[$courseId] as $schedule) {
+                        if (!empty($schedule['day_pattern']) && !empty($schedule['start_time']) && !empty($schedule['end_time'])) {
+                            $hasValidSchedule = true;
+                            break;
+                        }
+                    }
+                    
+                    if (!$hasValidSchedule) {
+                        $validationError = "All schedules must have day pattern, start time, and end time.";
+                        break;
+                    }
+                }
+                
+                if (!empty($validationError)) {
+                    $error = $validationError;
+                } else {
                 try {
                     $pdo->beginTransaction();
                     
@@ -52,41 +79,75 @@ if (getRequestMethod() === 'POST') {
                     $created = 0;
                     
                     foreach ($courseIds as $courseId) {
-                        // Check if section already exists for this course
-                        $stmt = $pdo->prepare('
-                            SELECT section_id FROM tblsection 
-                            WHERE section_code = ? AND course_id = ? AND term_id = ? AND deleted_at IS NULL
-                        ');
-                        $stmt->execute([$sectionCode, $courseId, $termId]);
+                        // Get schedules for this course
+                        $schedules = [];
                         
-                        if (!$stmt->fetch()) {
-                            // Create new section
+                        // ONLY use course-specific schedules if they exist
+                        if (!empty($courseSchedules[$courseId])) {
+                            $schedules = $courseSchedules[$courseId];
+                        }
+                        
+                        // Skip this course if no schedules are defined for it
+                        if (empty($schedules)) {
+                            continue;
+                        }
+                        
+                        // Create sections for each schedule
+                        foreach ($schedules as $schedule) {
+                            $dayPattern = $schedule['day_pattern'] ?? '';
+                            $startTime = $schedule['start_time'] ?? '';
+                            $endTime = $schedule['end_time'] ?? '';
+                            $roomId = $schedule['room_id'] ?? null;
+                            $maxCapacity = $schedule['max_capacity'] ?? 30;
+                            
+                            // Skip if required fields are empty
+                            if (empty($dayPattern) || empty($startTime) || empty($endTime)) {
+                                continue;
+                            }
+                            
+                            // Check if section already exists
                             $stmt = $pdo->prepare('
-                                INSERT INTO tblsection (section_code, course_id, term_id, instructor_id, day_pattern, start_time, end_time, room_id, max_capacity)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                SELECT section_id FROM tblsection 
+                                WHERE section_code = ? AND course_id = ? AND term_id = ? 
+                                AND day_pattern = ? AND start_time = ? AND end_time = ? AND deleted_at IS NULL
                             ');
-                            $stmt->execute([
-                                $sectionCode,
-                                $courseId,
-                                $termId,
-                                $instructorId,
-                                $dayPattern,
-                                $startTime,
-                                $endTime,
-                                $roomId,
-                                $maxCapacity
-                            ]);
-                            $created++;
+                            $stmt->execute([$sectionCode, $courseId, $termId, $dayPattern, $startTime, $endTime]);
+                            
+                            if (!$stmt->fetch()) {
+                                // Create new section
+                                $stmt = $pdo->prepare('
+                                    INSERT INTO tblsection (section_code, course_id, term_id, instructor_id, day_pattern, start_time, end_time, room_id, max_capacity)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                ');
+                                $stmt->execute([
+                                    $sectionCode,
+                                    $courseId,
+                                    $termId,
+                                    $instructorId ?: null,
+                                    $dayPattern,
+                                    $startTime,
+                                    $endTime,
+                                    $roomId,
+                                    $maxCapacity
+                                ]);
+                                $created++;
+                            }
                         }
                     }
                     
                     $pdo->commit();
-                    $success = "Successfully created {$created} sections for {$sectionCode}.";
+                    
+                    if ($created > 0) {
+                        $success = "Successfully created {$created} section(s) for {$sectionCode}.";
+                    } else {
+                        $error = 'No new sections were created. All sections may already exist.';
+                    }
                     
                 } catch (Exception $e) {
                     $pdo->rollBack();
                     logError('Section creation error: ' . $e->getMessage());
-                    $error = 'Error creating sections. Please try again.';
+                    $error = 'Error creating sections: ' . $e->getMessage();
+                }
                 }
             }
         }
@@ -143,7 +204,7 @@ renderHeader('Manage Sections', true);
                 <h3><?php echo iconSvg('add', 'icon'); ?> Create New Sections</h3>
             </div>
             <div class="card-body">
-                <form method="post">
+                <form method="post" id="sectionForm">
                     <input type="hidden" name="csrf_token" value="<?php echo generateCsrfToken(); ?>">
                     <input type="hidden" name="action" value="create_sections">
                     
@@ -174,14 +235,14 @@ renderHeader('Manage Sections', true);
                     
                     <div class="form-row">
                         <label for="course_ids">Courses *</label>
-                        <select id="course_ids" name="course_ids[]" multiple required style="height: 150px;">
+                        <select id="course_ids" name="course_ids[]" multiple required style="height: 150px;" onchange="updateCourseSchedules()">
                             <?php foreach ($courses as $course): ?>
-                                <option value="<?php echo $course['course_id']; ?>">
+                                <option value="<?php echo $course['course_id']; ?>" data-code="<?php echo h($course['course_code']); ?>">
                                     <?php echo h($course['course_code'] . ' - ' . $course['course_title']); ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
-                        <small>Hold Ctrl/Cmd to select multiple courses</small>
+                        <small>Hold Ctrl/Cmd to select multiple courses. Configure schedules for each course below.</small>
                     </div>
                     
                     <div class="form-grid">
@@ -210,48 +271,16 @@ renderHeader('Manage Sections', true);
                         </div>
                     </div>
                     
-                    <div class="form-grid">
-                        <div class="form-row">
-                            <label for="day_pattern">Day Pattern</label>
-                            <select id="day_pattern" name="day_pattern">
-                                <option value="Monday">Monday</option>
-                                <option value="Tuesday">Tuesday</option>
-                                <option value="Wednesday">Wednesday</option>
-                                <option value="Thursday">Thursday</option>
-                                <option value="Friday">Friday</option>
-                                <option value="Saturday">Saturday</option>
-                                <option value="Sunday">Sunday</option>
-                            </select>
+                    <!-- Course Schedules Section -->
+                    <div id="courseSchedulesContainer" style="display: none; margin-top: 2rem;">
+                        <div class="schedule-section">
+                            <div class="schedule-header">
+                                <h4>Configure Schedules for Each Course</h4>
+                                <small>Add one or more day/time combinations for each course</small>
+                            </div>
+                            
+                            <div id="courseSchedulesWrapper"></div>
                         </div>
-                        
-                        <div class="form-row">
-                            <label for="room_id">Room</label>
-                            <select id="room_id" name="room_id">
-                                <option value="">Select Room</option>
-                                <?php foreach ($rooms as $room): ?>
-                                    <option value="<?php echo $room['room_id']; ?>">
-                                        <?php echo h($room['building'] . ' - ' . $room['room_code']); ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                    </div>
-                    
-                    <div class="form-grid">
-                        <div class="form-row">
-                            <label for="start_time">Start Time</label>
-                            <input type="time" id="start_time" name="start_time" value="08:00">
-                        </div>
-                        
-                        <div class="form-row">
-                            <label for="end_time">End Time</label>
-                            <input type="time" id="end_time" name="end_time" value="11:00">
-                        </div>
-                    </div>
-                    
-                    <div class="form-row">
-                        <label for="max_capacity">Max Capacity</label>
-                        <input type="number" id="max_capacity" name="max_capacity" value="30" min="1" max="100">
                     </div>
                     
                     <div class="form-actions">
@@ -412,6 +441,341 @@ renderHeader('Manage Sections', true);
         grid-template-columns: 1fr;
     }
 }
+
+.schedule-section {
+    margin-top: 2rem;
+    padding-top: 2rem;
+    border-top: 2px solid var(--bento-border);
+}
+
+.schedule-header {
+    margin-bottom: 1.5rem;
+}
+
+.schedule-header h4 {
+    margin: 0 0 0.5rem 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--bento-text-primary);
+}
+
+.schedule-header small {
+    color: var(--bento-text-secondary);
+    font-size: 0.875rem;
+}
+
+#scheduleContainer {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.schedule-item {
+    padding: 1.5rem;
+    background: var(--bento-bg);
+    border: 1px solid var(--bento-border);
+    border-radius: var(--bento-radius);
+    position: relative;
+}
+
+.schedule-number {
+    font-weight: 600;
+    color: var(--bento-text-primary);
+    font-size: 0.875rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 1rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--bento-border);
+}
+
+.schedule-item .remove-schedule {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    background: var(--bento-danger);
+    color: white;
+    border: none;
+    border-radius: 50%;
+    width: 32px;
+    height: 32px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.5rem;
+    transition: all 0.2s ease;
+    padding: 0;
+    line-height: 1;
+}
+
+.schedule-item .remove-schedule:hover {
+    background: var(--bento-danger-hover);
+    transform: scale(1.1);
+}
+
+.schedule-item:first-child .remove-schedule {
+    display: none;
+}
+
+.course-schedule-section {
+    padding: 1.5rem;
+    background: var(--bento-surface);
+    border: 2px solid var(--bento-border);
+    border-radius: var(--bento-radius-lg);
+    margin-bottom: 1.5rem;
+}
+
+.course-header {
+    margin-bottom: 1.5rem;
+    padding-bottom: 1rem;
+    border-bottom: 2px solid var(--bento-border);
+}
+
+.course-header h5 {
+    margin: 0 0 0.25rem 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--bento-primary);
+}
+
+.course-header small {
+    color: var(--bento-text-secondary);
+    font-size: 0.875rem;
+}
+
+.course-schedules-container {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin-bottom: 1rem;
+}
+
 </style>
+
+<script>
+let scheduleCount = 1;
+let courseScheduleCounters = {};
+
+function updateCourseSchedules() {
+    const courseSelect = document.getElementById('course_ids');
+    const selectedOptions = Array.from(courseSelect.selectedOptions);
+    const container = document.getElementById('courseSchedulesContainer');
+    const wrapper = document.getElementById('courseSchedulesWrapper');
+    
+    if (selectedOptions.length === 0) {
+        container.style.display = 'none';
+        return;
+    }
+    
+    container.style.display = 'block';
+    wrapper.innerHTML = '';
+    
+    selectedOptions.forEach(option => {
+        const courseId = option.value;
+        const courseCode = option.getAttribute('data-code');
+        const courseTitle = option.textContent.split(' - ')[1] || '';
+        
+        if (!courseScheduleCounters[courseId]) {
+            courseScheduleCounters[courseId] = 0;
+        }
+        
+        const courseSection = document.createElement('div');
+        courseSection.className = 'course-schedule-section';
+        courseSection.id = 'course-' + courseId;
+        
+        courseSection.innerHTML = `
+            <div class="course-header">
+                <h5>${courseCode}</h5>
+                <small>${courseTitle}</small>
+            </div>
+            
+            <div class="course-schedules-container" id="schedules-${courseId}">
+                <div class="schedule-item" id="course-${courseId}-schedule-0">
+                    <div class="schedule-number">Schedule 1</div>
+                    <div class="form-grid">
+                        <div class="form-row">
+                            <label for="day_pattern_${courseId}_0">Day Pattern</label>
+                            <select id="day_pattern_${courseId}_0" name="course_schedules[${courseId}][0][day_pattern]">
+                                <option value="">Select Day</option>
+                                <option value="Monday">Monday</option>
+                                <option value="Tuesday">Tuesday</option>
+                                <option value="Wednesday">Wednesday</option>
+                                <option value="Thursday">Thursday</option>
+                                <option value="Friday">Friday</option>
+                                <option value="Saturday">Saturday</option>
+                                <option value="Sunday">Sunday</option>
+                            </select>
+                        </div>
+                        
+                        <div class="form-row">
+                            <label for="start_time_${courseId}_0">Start Time</label>
+                            <input type="time" id="start_time_${courseId}_0" name="course_schedules[${courseId}][0][start_time]" value="08:00">
+                        </div>
+                        
+                        <div class="form-row">
+                            <label for="end_time_${courseId}_0">End Time</label>
+                            <input type="time" id="end_time_${courseId}_0" name="course_schedules[${courseId}][0][end_time]" value="11:00">
+                        </div>
+                    </div>
+                    
+                    <div class="form-grid">
+                        <div class="form-row">
+                            <label for="room_id_${courseId}_0">Room</label>
+                            <select id="room_id_${courseId}_0" name="course_schedules[${courseId}][0][room_id]">
+                                <option value="">Select Room</option>
+                                <?php foreach ($rooms as $room): ?>
+                                    <option value="<?php echo $room['room_id']; ?>">
+                                        <?php echo h($room['building'] . ' - ' . $room['room_code']); ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        
+                        <div class="form-row">
+                            <label for="max_capacity_${courseId}_0">Max Capacity</label>
+                            <input type="number" id="max_capacity_${courseId}_0" name="course_schedules[${courseId}][0][max_capacity]" value="30" min="1" max="100">
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <button type="button" class="btn secondary" onclick="addCourseSchedule('${courseId}')" style="width: 100%; margin-top: 1rem;">
+                <?php echo iconSvg('add', 'icon'); ?>
+                Add Another Day for ${courseCode}
+            </button>
+        `;
+        
+        wrapper.appendChild(courseSection);
+        courseScheduleCounters[courseId] = 1;
+    });
+}
+
+function addCourseSchedule(courseId) {
+    const container = document.getElementById('schedules-' + courseId);
+    const newIndex = courseScheduleCounters[courseId]++;
+    
+    const scheduleItem = document.createElement('div');
+    scheduleItem.className = 'schedule-item';
+    scheduleItem.id = 'course-' + courseId + '-schedule-' + newIndex;
+    scheduleItem.innerHTML = `
+        <div class="schedule-number">Schedule ${newIndex + 1}</div>
+        <button type="button" class="remove-schedule" onclick="removeCourseSchedule('${courseId}', ${newIndex})" title="Remove this schedule">
+            ×
+        </button>
+        
+        <div class="form-grid">
+            <div class="form-row">
+                <label for="day_pattern_${courseId}_${newIndex}">Day Pattern</label>
+                <select id="day_pattern_${courseId}_${newIndex}" name="course_schedules[${courseId}][${newIndex}][day_pattern]">
+                    <option value="">Select Day</option>
+                    <option value="Monday">Monday</option>
+                    <option value="Tuesday">Tuesday</option>
+                    <option value="Wednesday">Wednesday</option>
+                    <option value="Thursday">Thursday</option>
+                    <option value="Friday">Friday</option>
+                    <option value="Saturday">Saturday</option>
+                    <option value="Sunday">Sunday</option>
+                </select>
+            </div>
+            
+            <div class="form-row">
+                <label for="start_time_${courseId}_${newIndex}">Start Time</label>
+                <input type="time" id="start_time_${courseId}_${newIndex}" name="course_schedules[${courseId}][${newIndex}][start_time]" value="08:00">
+            </div>
+            
+            <div class="form-row">
+                <label for="end_time_${courseId}_${newIndex}">End Time</label>
+                <input type="time" id="end_time_${courseId}_${newIndex}" name="course_schedules[${courseId}][${newIndex}][end_time]" value="11:00">
+            </div>
+        </div>
+        
+        <div class="form-grid">
+            <div class="form-row">
+                <label for="room_id_${courseId}_${newIndex}">Room</label>
+                <select id="room_id_${courseId}_${newIndex}" name="course_schedules[${courseId}][${newIndex}][room_id]">
+                    <option value="">Select Room</option>
+                    <?php foreach ($rooms as $room): ?>
+                        <option value="<?php echo $room['room_id']; ?>">
+                            <?php echo h($room['building'] . ' - ' . $room['room_code']); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            
+            <div class="form-row">
+                <label for="max_capacity_${courseId}_${newIndex}">Max Capacity</label>
+                <input type="number" id="max_capacity_${courseId}_${newIndex}" name="course_schedules[${courseId}][${newIndex}][max_capacity]" value="30" min="1" max="100">
+            </div>
+        </div>
+    `;
+    
+    container.appendChild(scheduleItem);
+}
+
+function removeCourseSchedule(courseId, index) {
+    const scheduleItem = document.getElementById('course-' + courseId + '-schedule-' + index);
+    if (scheduleItem) {
+        scheduleItem.remove();
+    }
+}
+
+// Initialize event listeners when page loads
+document.addEventListener('DOMContentLoaded', function() {
+    const courseSelect = document.getElementById('course_ids');
+    
+    // Attach change event listener to course selection
+    courseSelect.addEventListener('change', updateCourseSchedules);
+    
+    // Initialize on page load in case courses are pre-selected
+    updateCourseSchedules();
+    
+    // Add form validation
+    const form = document.getElementById('sectionForm');
+    if (form) {
+        form.addEventListener('submit', function(e) {
+            const courseSelect = document.getElementById('course_ids');
+            const selectedCourses = Array.from(courseSelect.selectedOptions).map(o => o.value);
+            
+            if (selectedCourses.length === 0) {
+                e.preventDefault();
+                alert('Please select at least one course.');
+                return false;
+            }
+            
+            // Validate that each course has at least one complete schedule
+            for (let courseId of selectedCourses) {
+                const dayPatternSelects = document.querySelectorAll(`select[id^="day_pattern_${courseId}_"]`);
+                
+                if (dayPatternSelects.length === 0) {
+                    e.preventDefault();
+                    alert('Please configure schedules for all selected courses.');
+                    return false;
+                }
+                
+                let hasValidSchedule = false;
+                
+                for (let daySelect of dayPatternSelects) {
+                    const scheduleIndex = daySelect.id.split('_').pop();
+                    const dayPattern = daySelect.value;
+                    const startTime = document.getElementById(`start_time_${courseId}_${scheduleIndex}`).value;
+                    const endTime = document.getElementById(`end_time_${courseId}_${scheduleIndex}`).value;
+                    
+                    if (dayPattern && startTime && endTime) {
+                        hasValidSchedule = true;
+                        break;
+                    }
+                }
+                
+                if (!hasValidSchedule) {
+                    e.preventDefault();
+                    alert(`Please configure at least one complete schedule (day, start time, end time) for each course.`);
+                    return false;
+                }
+            }
+        });
+    }
+});
+</script>
 
 <?php renderFooter(); ?>

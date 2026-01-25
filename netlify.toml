@@ -1,0 +1,13 @@
+[build]
+  # Leave base directory empty since files are at root
+  base = ""
+  
+  # No build command needed for PHP (but Netlify won't run PHP anyway)
+  command = ""
+  
+  # Publish the root directory
+  publish = "."
+
+# Note: Netlify does not support PHP server-side execution
+# This configuration will only serve static files (HTML, CSS, JS, images)
+# PHP files will be downloaded as text files, not executed

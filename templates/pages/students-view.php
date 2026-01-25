@@ -101,7 +101,7 @@ foreach ($groupedByProgram as &$program) {
         <?php if ($showDeleted): ?>
             <input type="hidden" name="show_deleted" value="1">
         <?php endif; ?>
-        
+        t
         <div class="search-box">
             <?php echo iconSvg('search', 'icon'); ?>
             <input type="search" 
